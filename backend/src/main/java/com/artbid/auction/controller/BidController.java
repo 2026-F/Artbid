@@ -39,9 +39,16 @@ public class BidController {
 	@GetMapping("/bids/me")
 	public ResponseEntity<BidService.MyBidPage> getMyBids(@RequestParam(defaultValue = "0") int page,
 			@RequestParam(defaultValue = "20") int size, Principal principal) {
+		Long memberId = memberId(principal);
+		PageRequest pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
+		if (pageable.getOffset() > Integer.MAX_VALUE) {
+			throw new MyBidPageOffsetExceededException();
+		}
 		return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-				.body(bidService.getMyBids(memberId(principal),
-						PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100))));
+				.body(bidService.getMyBids(memberId, pageable));
+	}
+
+	static final class MyBidPageOffsetExceededException extends RuntimeException {
 	}
 
 	// Authentication 연동 계약: Principal.name에는 검증된 Member ID를 사용한다 (PaymentController·StreamingController와 같은 방식).

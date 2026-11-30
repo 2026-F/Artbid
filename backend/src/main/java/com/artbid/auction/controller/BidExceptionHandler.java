@@ -24,9 +24,8 @@ public class BidExceptionHandler {
 		return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new ErrorResponse("AUTH_REQUIRED", e.getMessage()));
 	}
 
-	// @Valid 검증 실패(price 누락 등), JSON 파싱 실패, 경로/파라미터 타입 불일치를 전부 400으로 묶어서 처리.
 	@ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class,
-			MethodArgumentTypeMismatchException.class})
+			MethodArgumentTypeMismatchException.class, BidController.MyBidPageOffsetExceededException.class})
 	public ResponseEntity<ErrorResponse> invalid(Exception e) {
 		return ResponseEntity.badRequest().body(new ErrorResponse("VALIDATION_ERROR", "요청 형식을 확인해주세요."));
 	}
