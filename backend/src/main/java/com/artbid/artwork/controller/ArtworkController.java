@@ -14,7 +14,6 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import com.artbid.artwork.exception.ArtworkAuthRequiredException;
 import com.artbid.artwork.exception.ArtworkForbiddenException;
 import com.artbid.member.auth.JwtAuthenticationFilter;
 import com.artbid.member.domain.MemberRole;
@@ -23,6 +22,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.security.Principal;
 import java.util.Set;
+
+import static com.artbid.artwork.controller.ArtworkPrincipal.requireMemberId;
 
 @RestController
 @RequestMapping("/api/artworks")
@@ -77,6 +78,29 @@ public class ArtworkController {
 		return artworkService.getArtwork(artworkId);
 	}
 
+	@GetMapping("/mine")
+	public ArtworkPageResponse getMyArtworks(@RequestParam(defaultValue = "0") int page,
+			@RequestParam(defaultValue = "20") int size, Principal principal, HttpServletRequest request) {
+		Long memberId = requireSeller(principal, request);
+		PageRequest pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
+				toSort("latest"));
+		return artworkService.getMyArtworks(memberId, pageable);
+	}
+
+	@GetMapping("/mine/{artworkId}")
+	public ArtworkDetailResponse getMyArtwork(@PathVariable Long artworkId, Principal principal,
+			HttpServletRequest request) {
+		return artworkService.getMyArtwork(artworkId, requireSeller(principal, request));
+	}
+
+	private Long requireSeller(Principal principal, HttpServletRequest request) {
+		Long memberId = requireMemberId(principal);
+		if (role(request) != MemberRole.CONSIGNOR) {
+			throw new ArtworkForbiddenException("판매자(CONSIGNOR)만 이용할 수 있습니다.");
+		}
+		return memberId;
+	}
+
 	@PatchMapping("/{artworkId}")
 	public ArtworkDetailResponse update(@PathVariable Long artworkId, @Valid @RequestBody ArtworkUpdateRequest request,
 			Principal principal, HttpServletRequest httpRequest) {
@@ -125,19 +149,4 @@ public class ArtworkController {
 	private Object role(HttpServletRequest request) {
 		return request.getAttribute(JwtAuthenticationFilter.ROLE_ATTRIBUTE);
 	}
-
-	// Principal.name에는 JwtAuthenticationFilter가 검증한 Member ID가 들어 있다 (BidController와 같은 방식).
-	private Long requireMemberId(Principal principal) {
-		if (principal != null) {
-			try {
-				long id = Long.parseLong(principal.getName());
-				if (id > 0) return id;
-			} catch (NumberFormatException ignored) {
-				// 아래에서 인증 필요 예외로 처리
-			}
-		}
-		throw new ArtworkAuthRequiredException();
-	}
-
-
 }
