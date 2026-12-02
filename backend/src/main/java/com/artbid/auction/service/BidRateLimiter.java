@@ -32,7 +32,7 @@ public class BidRateLimiter {
 
 		SlidingWindowRateLimiter.Decision decision;
 		try {
-			decision = rateLimiter.tryAcquire(KEY_PREFIX + memberId, properties.getRateLimit(),
+			decision = rateLimiter.tryAcquire(KEY_PREFIX + memberId, properties.getRateLimitMaxRequests(),
 					properties.getRateLimitWindow());
 		} catch (DataAccessException e) {
 			log.warn("입찰 횟수 제한을 확인하지 못해 통과시킴 (Redis 오류): {}", e.getMessage());

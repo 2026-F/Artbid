@@ -89,7 +89,7 @@ app:
       sweep-interval-ms: 30000
   bid:
     rate-limit-enabled: true
-    rate-limit: 5            # 회원 한 명이 rate-limit-window 동안 보낼 수 있는 입찰(제출, 취소 합산) 수. 임시값, k6로 조정
+    rate-limit-max-requests: 5   # 회원 한 명이 rate-limit-window 동안 보낼 수 있는 최대 입찰(제출, 취소 합산) 횟수. 임시값, k6로 조정
     rate-limit-window: 1s
   chat:
     rate-limit: 5          # 회원 한 명이 경매 하나에서 rate-limit-window 동안 보낼 수 있는 채팅 수

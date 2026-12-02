@@ -21,8 +21,8 @@ public class BidRateLimitProperties {
 	/** 끄면 횟수를 세지 않는다. 부하테스트에서 제한 없는 처리량을 볼 때만 끈다. */
 	private boolean rateLimitEnabled = true;
 
-	/** 회원별 입찰 제한: 이 기간 동안 허용하는 최대 입찰(제출, 취소 합산) 수 */
-	private int rateLimit = 5;
+	/** 회원별 입찰 제한: rateLimitWindow 동안 허용하는 최대 요청 횟수(제출, 취소 합산). 비율이 아니라 횟수다 */
+	private int rateLimitMaxRequests = 5;
 
 	private Duration rateLimitWindow = Duration.ofSeconds(1);
 }
