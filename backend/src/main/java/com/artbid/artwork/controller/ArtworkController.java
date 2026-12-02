@@ -14,7 +14,6 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import com.artbid.artwork.exception.ArtworkAuthRequiredException;
 import com.artbid.artwork.exception.ArtworkForbiddenException;
 import com.artbid.member.auth.JwtAuthenticationFilter;
 import com.artbid.member.domain.MemberRole;
@@ -23,6 +22,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.security.Principal;
 import java.util.Set;
+
+import static com.artbid.artwork.controller.ArtworkPrincipal.requireMemberId;
 
 @RestController
 @RequestMapping("/api/artworks")
@@ -148,19 +149,4 @@ public class ArtworkController {
 	private Object role(HttpServletRequest request) {
 		return request.getAttribute(JwtAuthenticationFilter.ROLE_ATTRIBUTE);
 	}
-
-	// Principal.name에는 JwtAuthenticationFilter가 검증한 Member ID가 들어 있다 (BidController와 같은 방식).
-	private Long requireMemberId(Principal principal) {
-		if (principal != null) {
-			try {
-				long id = Long.parseLong(principal.getName());
-				if (id > 0) return id;
-			} catch (NumberFormatException ignored) {
-				// 아래에서 인증 필요 예외로 처리
-			}
-		}
-		throw new ArtworkAuthRequiredException();
-	}
-
-
 }

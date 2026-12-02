@@ -18,7 +18,7 @@ import com.artbid.artwork.exception.ArtworkForbiddenException;
  * 작품 API 전용 예외 처리 (ArtistExceptionHandler·PaymentExceptionHandler와 같은 방식).
  */
 @Order(0)
-@RestControllerAdvice(assignableTypes = ArtworkController.class)
+@RestControllerAdvice(assignableTypes = {ArtworkController.class, ArtworkFavoriteController.class})
 public class ArtworkExceptionHandler {
 
 	public record ErrorResponse(String code, String message) {
