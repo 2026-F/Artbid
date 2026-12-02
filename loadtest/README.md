@@ -29,8 +29,12 @@ docker compose --profile monitoring up -d
 docker compose stop backend
 
 cd backend
-./gradlew bootRun --args='--spring.profiles.active=loadtest'
+./gradlew bootRun --args='--spring.profiles.active=loadtest --app.bid.rate-limit-enabled=false'
 ```
+
+입찰 처리량을 잴 때는 회원별 입찰 횟수 제한(`app.bid.rate-limit-enabled`)을 끈다. 테스트 계정 수가 VU보다 적으면 같은 회원이 1초에 여러 번 입찰하게 되어 429(`BID_RATE_LIMITED`)만 쌓이고 측정값이 왜곡된다.
+compose로 띄운 백엔드는 `backend` 서비스 환경변수에 `APP_BID_RATE_LIMIT_ENABLED: "false"`를 넣는다.
+횟수 제한 자체를 확인할 때만 켜고, 그때 429는 정상 동작으로 본다.
 
 2. 지표가 나오는지 확인한다. 관리 포트는 8081이다.
 
@@ -66,6 +70,7 @@ k6 run -o experimental-prometheus-rw -e AUCTION_ID=<id> -e PEAK_VUS=100 loadtest
 | HikariCP usage | 트랜잭션이 커넥션을 쥐고 있는 시간. 락 대기가 길어지면 같이 늘어남 |
 | 입찰 p95, p99 | 사용자 체감 응답시간 |
 | 409 비율 | 가격 경합 거절. 정상 동작이며 경합 강도를 보여줌 |
+| 429 비율 | 회원별 입찰 횟수 제한(`BID_RATE_LIMITED`) 또는 nginx IP 제한(`TOO_MANY_REQUESTS`). 처리량 측정 중에 나오면 제한이 켜져 있는지 확인 |
 
 PEAK_VUS를 50, 100, 200, 400으로 올려가며 반복하고, 각 단계의 503 비율과 p95를 기록한다.
 같은 경매에 계속 입찰하면 현재가가 올라갈 뿐 다른 영향은 없으므로 경매는 재사용해도 된다.
