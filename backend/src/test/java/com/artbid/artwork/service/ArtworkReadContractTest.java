@@ -72,10 +72,12 @@ class ArtworkReadContractTest {
         var auctions = mock(AuctionRepository.class);
         var service = new ArtworkService(artworks, artists, media, auctions);
 
-        // artistId를 지정하지 않은 작품 = 작가 없는 예전 데이터
-        var artwork = Artwork.builder().consignorId(1L).title("작가 없는 작품")
+        // 엔티티는 작가를 필수로 검사하므로, 일단 작가를 넣어 만든 뒤
+        // DB에 직접 넣은 예전 데이터(PAYTEST-A, B)처럼 작가를 비운다.
+        var artwork = Artwork.builder().consignorId(1L).artistId(2L).title("작가 없는 작품")
                 .category(ArtworkCategory.PAINTING).startPrice(100000L).imageUrl("fallback.jpg").build();
         ReflectionTestUtils.setField(artwork, "id", 20L);
+        ReflectionTestUtils.setField(artwork, "artistId", null);
 
         when(artworks.findAll(any(Specification.class), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(artwork), PageRequest.of(0, 10), 1));
