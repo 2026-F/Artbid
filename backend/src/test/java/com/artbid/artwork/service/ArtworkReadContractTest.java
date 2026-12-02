@@ -58,4 +58,35 @@ class ArtworkReadContractTest {
         assertThat(ArtworkImages.primary(artwork, List.of(new ArtworkMedia(10L, MediaType.VIDEO, "video.mp4", null, 0))))
                 .isEqualTo("fallback.jpg");
     }
+
+    /**
+     * 회귀 테스트: 한 페이지의 작품이 모두 작가(artistId) 없는 작품이면
+     * 작가 이름 맵이 Map.of()가 되고, 예전에는 get(null)에서 NPE가 나 목록 전체가 500이었다.
+     * (운영에서 판매 완료 목록 PAYTEST-A, B로 발견)
+     */
+    @Test
+    void 작가가_없는_작품만_있는_페이지도_목록을_조회한다() {
+        var artworks = mock(ArtworkRepository.class);
+        var artists = mock(ArtistRepository.class);
+        var media = mock(ArtworkMediaRepository.class);
+        var auctions = mock(AuctionRepository.class);
+        var service = new ArtworkService(artworks, artists, media, auctions);
+
+        // artistId를 지정하지 않은 작품 = 작가 없는 예전 데이터
+        var artwork = Artwork.builder().consignorId(1L).title("작가 없는 작품")
+                .category(ArtworkCategory.PAINTING).startPrice(100000L).imageUrl("fallback.jpg").build();
+        ReflectionTestUtils.setField(artwork, "id", 20L);
+
+        when(artworks.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(artwork), PageRequest.of(0, 10), 1));
+        when(auctions.findByArtworkIdIn(anyCollection())).thenReturn(List.of());
+        when(media.findByArtworkIdInOrderBySortOrderAscIdAsc(anyCollection())).thenReturn(List.of());
+
+        var condition = new ArtworkSearchCondition(null, null, null, Set.of(ArtworkStatus.SOLD), null, null);
+        var page = service.getArtworks(condition, PageRequest.of(0, 10));
+
+        assertThat(page.content()).hasSize(1);
+        assertThat(page.content().getFirst().artistName()).isNull();
+        verifyNoInteractions(artists); // 작가 ID가 없으면 작가 조회도 하지 않는다
+    }
 }
