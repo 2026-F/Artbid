@@ -60,6 +60,14 @@ class BidRateLimiterTest {
 	}
 
 	@Test
+	void 스크립트_결과가_이상하면_500_대신_통과한다() {
+		when(slidingWindowRateLimiter.tryAcquire(anyString(), anyInt(), any()))
+				.thenThrow(new IllegalStateException("횟수 제한 스크립트가 값을 돌려주지 않았습니다."));
+
+		assertThatCode(() -> bidRateLimiter.check(10L)).doesNotThrowAnyException();
+	}
+
+	@Test
 	void 설정으로_끄면_Redis를_호출하지_않는다() {
 		properties.setRateLimitEnabled(false);
 
