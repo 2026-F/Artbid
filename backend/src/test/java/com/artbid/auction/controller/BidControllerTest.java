@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -19,6 +20,7 @@ import java.util.List;
 
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -185,5 +187,33 @@ class BidControllerTest {
 				.andExpect(jsonPath("$[0].canceled").value(false))
 				.andExpect(jsonPath("$[1].bidId").value(1))
 				.andExpect(jsonPath("$[1].canceled").value(true));
+	}
+
+	@Test
+	void 내_입찰_조회에서_JPA_최대_조회_위치를_넘으면_400을_반환한다() throws Exception {
+		int page = Integer.MAX_VALUE / 2 + 1;
+
+		mockMvc.perform(get("/api/bids/me")
+						.principal(LOGGED_IN_AS_10)
+						.param("page", Integer.toString(page))
+						.param("size", "2"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+		verifyNoInteractions(bidService);
+	}
+
+	@Test
+	void 내_입찰_조회에서_JPA_최대_조회_위치까지는_빈_페이지와_전체_건수를_반환한다() throws Exception {
+		int page = Integer.MAX_VALUE;
+		when(bidService.getMyBids(10L, PageRequest.of(page, 1)))
+				.thenReturn(new BidService.MyBidPage(List.of(), page, 1, 2, 2));
+
+		mockMvc.perform(get("/api/bids/me")
+						.principal(LOGGED_IN_AS_10)
+						.param("page", Integer.toString(page))
+						.param("size", "1"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content").isEmpty())
+				.andExpect(jsonPath("$.totalElements").value(2));
 	}
 }

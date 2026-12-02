@@ -17,8 +17,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -189,6 +192,13 @@ public class BidService {
 				.toList();
 	}
 
+	@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+	public MyBidPage getMyBids(Long memberId, Pageable pageable) {
+		Page<MyBid> bids = bidRepository.findLatestPerAuction(memberId, pageable).map(MyBid::from);
+		return new MyBidPage(bids.getContent(), bids.getNumber(), bids.getSize(),
+				bids.getTotalElements(), bids.getTotalPages());
+	}
+
 	// submitBid/cancelBid 둘 다 "Auction 행 락 걸고 없으면 예외, 락 대기 타임아웃되면 다른 예외" 패턴이 똑같아서 추출
 	private Auction lockAuctionOrThrow(Long auctionId) {
 		entityManager.createNativeQuery(LOCK_TIMEOUT_SQL).executeUpdate();
@@ -257,6 +267,15 @@ public class BidService {
 	}
 
 	public record BidResult(Long currentPrice, LocalDateTime auctionEndAt, boolean extended) {
+	}
+
+	public record MyBid(Long auctionId, Long price, LocalDateTime createdAt, boolean canceled) {
+		public static MyBid from(Bid bid) {
+			return new MyBid(bid.getAuctionId(), bid.getPrice(), bid.getCreatedAt(), bid.isCanceled());
+		}
+	}
+
+	public record MyBidPage(List<MyBid> content, int page, int size, long totalElements, int totalPages) {
 	}
 
 	public record BidResponse(Long bidId, Long bidderId, Long price, LocalDateTime createdAt,
