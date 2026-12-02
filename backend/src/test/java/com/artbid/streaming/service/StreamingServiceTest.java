@@ -133,7 +133,7 @@ class StreamingServiceTest {
 		when(livestreamRepository.findByAuctionId(1L)).thenReturn(Optional.empty());
 		when(liveShowLotRepository.existsByAuctionId(1L)).thenReturn(true);
 
-		assertThatThrownBy(() -> streamingService.startStream(1L))
+		assertThatThrownBy(() -> streamingService.startStream(1L, 5L, MemberRole.CONSIGNOR))
 				.isInstanceOf(LivestreamInLiveShowException.class);
 		verifyNoInteractions(ivsStageClient);
 		verify(livestreamRepository, never()).save(any());
