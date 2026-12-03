@@ -16,7 +16,7 @@ import java.util.Date;
 public class JwtTokenProvider {
 
     private static final String ROLE_CLAIM = "role";
-
+    private static final String SESSION_CLAIM = "sid"
     private final SecretKey key;
     private final long validityMs;
 
@@ -43,17 +43,18 @@ public class JwtTokenProvider {
      * @param memberId 회원 ID (항상 있음)
      * @param role     역할. role 클레임이 없는 옛날 토큰이거나 알 수 없는 값이면 null → 호출하는 쪽에서 "권한 없음"으로 처리
      */
-    public record TokenClaims(Long memberId, MemberRole role) {
+    public record TokenClaims(Long memberId, MemberRole role, String sessionId) {
     }
 
     // role까지 같이 서명해서 넣어둠 — 나중에 MSA로 쪼개져도 다른 서비스가
     // 매번 회원 DB를 조회하지 않고 토큰만 보고 권한 판단할 수 있게 하기 위함.
-    public String generateToken(Long memberId, MemberRole role) {
+    public String generateToken(Long memberId, MemberRole role, String sessionId) {
         Date now = new Date();
         Date expiry = new Date(now.getTime() + validityMs);
         return Jwts.builder()
                 .subject(String.valueOf(memberId))
                 .claim(ROLE_CLAIM, role.name())
+                .claim(SESSION_CLAIM, sessionId)
                 .issuedAt(now)
                 .expiration(expiry)
                 .signWith(key)
@@ -76,13 +77,14 @@ public class JwtTokenProvider {
         }
 
         Long memberId;
+
         try {
             memberId = Long.parseLong(claims.getSubject());
         } catch (NumberFormatException e) {
             // subject가 없거나(null) 숫자가 아니면 회원을 특정할 수 없으므로 토큰 전체를 무효로 본다
             return null;
         }
-        return new TokenClaims(memberId, roleOf(claims));
+        return new TokenClaims(memberId, roleOf(claims), sessionOf(claims));
     }
 
     // 예전 메서드와의 호환용. 둘 다 부르면 해석을 두 번 하게 되니, 회원 ID와 역할이 다 필요하면 parse()를 쓴다.
@@ -104,6 +106,14 @@ public class JwtTokenProvider {
         try {
             String role = claims.get(ROLE_CLAIM, String.class);
             return role == null ? null : MemberRole.valueOf(role);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String sessionOf(Claims claims){
+        try{
+            return claims.get(SESSION_CLAIM, String.class);
         } catch (RuntimeException e) {
             return null;
         }
