@@ -2,6 +2,7 @@ package com.artbid.payment.controller;
 
 import com.artbid.member.auth.JwtAuthenticationFilter;
 import com.artbid.member.auth.JwtTokenProvider;
+import com.artbid.member.auth.SessionStore;
 import com.artbid.member.domain.MemberRole;
 import com.artbid.payment.domain.*;
 import com.artbid.payment.dto.ActivePaymentResponse;
@@ -33,7 +34,7 @@ class PaymentControllerTest {
 		service = mock(PaymentService.class);
 		tokens = new JwtTokenProvider(JWT_TEST_KEY, 60_000);
 		mvc = MockMvcBuilders.standaloneSetup(new PaymentController(service))
-				.addFilters(new JwtAuthenticationFilter(tokens))
+				.addFilters(new JwtAuthenticationFilter(tokens, new SessionStore(null, false, 60_000)))
 				.setControllerAdvice(new GlobalExceptionHandler(), new PaymentExceptionHandler()).build();
 	}
 
