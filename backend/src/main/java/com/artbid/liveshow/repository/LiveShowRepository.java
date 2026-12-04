@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,6 +23,19 @@ public interface LiveShowRepository extends JpaRepository<LiveShow, Long> {
 	@QueryHints({@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")})
 	@Query("select s from LiveShow s where s.id = :id")
 	Optional<LiveShow> findByIdForUpdate(@Param("id") Long id);
+
+	boolean existsByHostIdAndStatus(Long hostId, LiveShowStatus status);
+
+	/**
+	 * 진행자의 시작 전, 방송 중 라이브를 id 순서로 모두 잠근다. 진행자당 방송 중 라이브 1개를 지키는 데 쓴다.
+	 * 같은 진행자가 두 라이브를 동시에 시작하면 뒤 요청은 앞 요청이 끝날 때까지 기다린 뒤
+	 * 먼저 시작한 라이브를 LIVE로 다시 읽어 거절된다. id 순서로 잠가 교착을 피한다.
+	 */
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@QueryHints({@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")})
+	@Query("select s from LiveShow s where s.hostId = :hostId and s.status in :statuses order by s.id")
+	List<LiveShow> findByHostIdAndStatusInForUpdate(@Param("hostId") Long hostId,
+			@Param("statuses") Collection<LiveShowStatus> statuses);
 
 	List<LiveShow> findByStatusOrderByIdDesc(LiveShowStatus status);
 

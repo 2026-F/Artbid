@@ -245,6 +245,77 @@ class LiveShowServiceTest {
 		assertThat(auctions.get(1L).getStatus()).isEqualTo(AuctionStatus.PREVIEW);
 	}
 
+	// ---- 진행자당 방송 중 라이브 1개 ----
+
+	private LiveShow otherLiveShowOfHost() {
+		LiveShow other = LiveShow.create(HOST_ID, "먼저 시작한 라이브", null, null, LocalDateTime.now());
+		ReflectionTestUtils.setField(other, "id", 2L);
+		other.start("arn:first", LocalDateTime.now());
+		return other;
+	}
+
+	@Test
+	void 방송_중인_라이브가_있으면_새_라이브를_편성할_수_없다() {
+		auction(1L, HOST_ID);
+		when(showRepository.existsByHostIdAndStatus(HOST_ID, LiveShowStatus.LIVE)).thenReturn(true);
+
+		assertThatThrownBy(() -> service.create(HOST_ID, MemberRole.CONSIGNOR, request(1L)))
+				.isInstanceOf(LiveShowConflictException.class);
+		verify(showRepository, never()).save(any());
+	}
+
+	@Test
+	void 다른_진행자의_방송은_편성을_막지_않는다() {
+		auction(1L, HOST_ID);
+		when(showRepository.existsByHostIdAndStatus(OTHER_ID, LiveShowStatus.LIVE)).thenReturn(true);
+
+		DetailResponse response = service.create(HOST_ID, MemberRole.CONSIGNOR, request(1L));
+
+		assertThat(response.status()).isEqualTo(LiveShowStatus.SCHEDULED);
+	}
+
+	@Test
+	void 방송_중인_라이브가_있으면_다른_라이브를_시작하지_않고_스테이지도_만들지_않는다() {
+		LiveShow show = liveShow(LiveShowStatus.SCHEDULED);
+		when(showRepository.existsByHostIdAndStatus(HOST_ID, LiveShowStatus.LIVE)).thenReturn(true);
+
+		assertThatThrownBy(() -> service.start(SHOW_ID, HOST_ID)).isInstanceOf(LiveShowConflictException.class);
+
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.SCHEDULED);
+		verifyNoInteractions(ivsStageClient, transactionManager);
+	}
+
+	@Test
+	void 스테이지를_만드는_사이_같은_진행자의_다른_라이브가_시작되면_거절하고_스테이지를_지운다() {
+		LiveShow show = liveShow(LiveShowStatus.SCHEDULED);
+		lots();
+		when(ivsStageClient.createShowStage(SHOW_ID)).thenReturn("arn:mine");
+		when(showRepository.findByHostIdAndStatusInForUpdate(eq(HOST_ID), anyCollection()))
+				.thenReturn(List.of(show, otherLiveShowOfHost()));
+
+		assertThatThrownBy(() -> service.start(SHOW_ID, HOST_ID)).isInstanceOf(LiveShowConflictException.class);
+
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.SCHEDULED);
+		verify(ivsStageClient).deleteStageIfExists("arn:mine");
+		verify(transactionManager).rollback(any());
+	}
+
+	@Test
+	void 시작은_진행자의_라이브를_잠근_뒤_대상_라이브를_확인한다() {
+		LiveShow show = liveShow(LiveShowStatus.SCHEDULED);
+		lots();
+		when(ivsStageClient.createShowStage(SHOW_ID)).thenReturn("arn:stage");
+		when(showRepository.findByHostIdAndStatusInForUpdate(eq(HOST_ID), anyCollection())).thenReturn(List.of(show));
+
+		service.start(SHOW_ID, HOST_ID);
+
+		InOrder order = inOrder(showRepository);
+		order.verify(showRepository).findByHostIdAndStatusInForUpdate(eq(HOST_ID),
+				argThat(statuses -> statuses.containsAll(List.of(LiveShowStatus.SCHEDULED, LiveShowStatus.LIVE))));
+		order.verify(showRepository).findByIdForUpdate(SHOW_ID);
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.LIVE);
+	}
+
 	@Test
 	void 다음_작품을_열면_그_경매가_지금부터_진행_시간_동안_입찰을_받는다() {
 		LiveShow show = liveShow(LiveShowStatus.LIVE);
