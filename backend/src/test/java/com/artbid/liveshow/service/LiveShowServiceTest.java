@@ -34,6 +34,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionSystemException;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -53,6 +55,8 @@ class LiveShowServiceTest {
 	private static final Long HOST_ID = 100L;
 	private static final Long OTHER_ID = 200L;
 	private static final Long SHOW_ID = 1L;
+	private static final Instant FIRST_CHECK = Instant.parse("2026-12-04T04:00:00Z");
+	private static final Duration RECONNECT_GRACE = Duration.ofMinutes(2);
 
 	private LiveShowRepository showRepository;
 	private LiveShowLotRepository lotRepository;
@@ -304,6 +308,69 @@ class LiveShowServiceTest {
 
 		liveShow(LiveShowStatus.SCHEDULED);
 		assertThatThrownBy(() -> service.openNextLot(SHOW_ID, HOST_ID)).isInstanceOf(LiveShowConflictException.class);
+	}
+
+	@Test
+	void 진행자가_다시_연결하면_같은_라이브를_유지하고_재연결_안내를_해제한다() {
+		LiveShow show = liveShow(LiveShowStatus.LIVE);
+		lots();
+
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK, RECONNECT_GRACE);
+		assertThat(service.getState(SHOW_ID).hostReconnecting()).isTrue();
+		assertThat(service.getDetail(SHOW_ID).hostReconnecting()).isTrue();
+
+		service.recordPublisherPresence(SHOW_ID, true, FIRST_CHECK.plusSeconds(90), RECONNECT_GRACE);
+		// 먼저 보냈으나 늦게 돌아온 IVS 조회가 재연결을 취소하면 안 된다.
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(60), RECONNECT_GRACE);
+
+		assertThat(show.isLive()).isTrue();
+		assertThat(show.isHostReconnecting()).isFalse();
+		verify(eventPublisher).publishEvent(new LiveShowStateChangedEvent(
+				new ShowStateResponse(SHOW_ID, LiveShowStatus.LIVE, true, null, null)));
+		verify(eventPublisher).publishEvent(new LiveShowStateChangedEvent(
+				new ShowStateResponse(SHOW_ID, LiveShowStatus.LIVE, false, null, null)));
+		verifyNoInteractions(ivsStageClient);
+	}
+
+	@Test
+	void 유예_경과_후에도_연결되지_않으면_방송만_종료하고_진행_중_입찰은_유지한다() {
+		LiveShow show = liveShow(LiveShowStatus.LIVE);
+		Auction current = auction(1L, HOST_ID);
+		auction(2L, HOST_ID);
+		List<LiveShowLot> lots = lots(1L, 2L);
+		service.openNextLot(SHOW_ID, HOST_ID);
+		LocalDateTime bidDeadline = current.getAuctionEndAt();
+		clearInvocations(eventPublisher, transactionManager);
+
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK, RECONNECT_GRACE);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(119), RECONNECT_GRACE);
+		assertThat(show.isLive()).isTrue();
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plus(RECONNECT_GRACE), RECONNECT_GRACE);
+
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.ENDED);
+		assertThat(show.isHostReconnecting()).isFalse();
+		assertThat(current.getStatus()).isEqualTo(AuctionStatus.ONGOING);
+		assertThat(current.getAuctionEndAt()).isEqualTo(bidDeadline);
+		verify(lotRepository).deleteAll(List.of(lots.get(1)));
+		verify(eventPublisher).publishEvent(argThat((Object event) ->
+				event instanceof LiveShowStateChangedEvent changed && changed.state().status() == LiveShowStatus.ENDED));
+		InOrder order = inOrder(transactionManager, ivsStageClient);
+		order.verify(transactionManager, times(3)).commit(any());
+		order.verify(ivsStageClient).deleteStageIfExists("arn:stage");
+	}
+
+	@Test
+	void IVS_조회_실패는_진행자_이탈이나_시간_초과로_처리하지_않는다() {
+		LiveShow show = liveShow(LiveShowStatus.LIVE);
+		when(showRepository.findByStatusOrderByIdDesc(LiveShowStatus.LIVE)).thenReturn(List.of(show));
+		when(ivsStageClient.hasConnectedShowPublisher("arn:stage", HOST_ID))
+				.thenThrow(new RuntimeException("IVS temporarily unavailable"));
+
+		service.checkPublisherPresence(RECONNECT_GRACE);
+
+		assertThat(show.isLive()).isTrue();
+		assertThat(show.isHostReconnecting()).isFalse();
+		verifyNoInteractions(eventPublisher, transactionManager);
 	}
 
 	@Test

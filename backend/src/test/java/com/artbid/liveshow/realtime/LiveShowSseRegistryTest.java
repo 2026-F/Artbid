@@ -19,7 +19,7 @@ class LiveShowSseRegistryTest {
 		LiveShowSseRegistry registry = spy(new LiveShowSseRegistry());
 		SseEmitter show1 = registry.subscribe(1L);
 		SseEmitter show2 = registry.subscribe(2L);
-		ShowStateResponse state = new ShowStateResponse(1L, LiveShowStatus.LIVE, 11L, null);
+		ShowStateResponse state = new ShowStateResponse(1L, LiveShowStatus.LIVE, false, 11L, null);
 
 		new LiveShowSseListener(registry).onStateChanged(new LiveShowStateChangedEvent(state));
 

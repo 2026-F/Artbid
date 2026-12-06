@@ -158,7 +158,7 @@ class LiveShowControllerTest {
 
 	@Test
 	void 구독하면_현재_상태를_바로_한_번_보낸다() throws Exception {
-		when(liveShowService.getState(1L)).thenReturn(new ShowStateResponse(1L, LiveShowStatus.LIVE, 11L, null));
+		when(liveShowService.getState(1L)).thenReturn(new ShowStateResponse(1L, LiveShowStatus.LIVE, false, 11L, null));
 
 		String body = mvc.perform(get("/ws/live-shows/1"))
 				.andExpect(request().asyncStarted())
