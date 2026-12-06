@@ -6,6 +6,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 /**
@@ -51,6 +52,9 @@ public class LiveShow {
 	private LocalDateTime startedAt;
 	private LocalDateTime endedAt;
 
+	private Instant publisherObservedAt;
+	private Instant publisherMissingSince;
+
 	@Column(nullable = false)
 	private LocalDateTime createdAt;
 
@@ -83,6 +87,24 @@ public class LiveShow {
 
 	public boolean isLive() {
 		return status == LiveShowStatus.LIVE;
+	}
+
+	public boolean isHostReconnecting() {
+		return isLive() && publisherMissingSince != null;
+	}
+
+	/** 늦게 도착한 관측으로 더 최근에 확인한 연결을 덮어쓰지 않는다. */
+	public boolean observePublisher(boolean connected, Instant observedAt) {
+		if (!isLive() || (publisherObservedAt != null && !observedAt.isAfter(publisherObservedAt))) {
+			return false;
+		}
+		publisherObservedAt = observedAt;
+		if (connected) {
+			publisherMissingSince = null;
+		} else if (publisherMissingSince == null) {
+			publisherMissingSince = observedAt;
+		}
+		return true;
 	}
 
 	public void start(String stageArn, LocalDateTime now) {
