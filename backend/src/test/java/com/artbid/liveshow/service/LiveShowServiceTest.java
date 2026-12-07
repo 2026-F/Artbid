@@ -24,6 +24,7 @@ import com.artbid.liveshow.exception.LiveShowAccessDeniedException;
 import com.artbid.liveshow.exception.LiveShowConflictException;
 import com.artbid.liveshow.repository.LiveShowLotRepository;
 import com.artbid.liveshow.repository.LiveShowRepository;
+import com.artbid.liveshow.repository.OrphanedLiveShowStageRepository;
 import com.artbid.member.domain.MemberRole;
 import com.artbid.member.repository.MemberRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -82,7 +83,8 @@ class LiveShowServiceTest {
 		ReflectionTestUtils.setField(artist, "id", 2L);
 		when(artistRepository.findAllById(anyCollection())).thenReturn(List.of(artist));
 		service = new LiveShowService(showRepository, lotRepository, auctionRepository, artworkRepository,
-				memberRepository, ivsStageClient, eventPublisher, transactionManager, artistRepository);
+				memberRepository, ivsStageClient, eventPublisher, transactionManager, artistRepository,
+				mock(OrphanedLiveShowStageRepository.class));
 
 		when(auctionRepository.findAllById(anyCollection())).thenAnswer(invocation -> select(auctions, invocation.getArgument(0)));
 		when(artworkRepository.findAllById(anyCollection())).thenAnswer(invocation -> select(artworks, invocation.getArgument(0)));
