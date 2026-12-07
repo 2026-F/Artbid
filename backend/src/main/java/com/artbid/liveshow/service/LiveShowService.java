@@ -15,6 +15,7 @@ import com.artbid.liveshow.domain.LiveShow;
 import com.artbid.liveshow.domain.LiveShowLot;
 import com.artbid.liveshow.domain.LiveShowStatus;
 import com.artbid.liveshow.domain.LotStatus;
+import com.artbid.liveshow.domain.OrphanedLiveShowStage;
 import com.artbid.liveshow.dto.LiveShowDtos.CreateRequest;
 import com.artbid.liveshow.dto.LiveShowDtos.DetailResponse;
 import com.artbid.liveshow.dto.LiveShowDtos.LotRequest;
@@ -27,6 +28,7 @@ import com.artbid.liveshow.exception.LiveShowConflictException;
 import com.artbid.liveshow.exception.LiveShowNotFoundException;
 import com.artbid.liveshow.repository.LiveShowLotRepository;
 import com.artbid.liveshow.repository.LiveShowRepository;
+import com.artbid.liveshow.repository.OrphanedLiveShowStageRepository;
 import com.artbid.member.domain.Member;
 import com.artbid.member.domain.MemberRole;
 import com.artbid.member.repository.MemberRepository;
@@ -39,6 +41,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Function;
@@ -57,6 +61,8 @@ import java.util.stream.Collectors;
 public class LiveShowService {
 
 	static final int MAX_LOTS = 50;
+	static final String ALREADY_LIVE_MESSAGE = "진행 중인 라이브가 있습니다. 방송을 종료한 뒤 다시 시도해 주세요.";
+	private static final List<LiveShowStatus> ACTIVE_STATUSES = List.of(LiveShowStatus.SCHEDULED, LiveShowStatus.LIVE);
 
 	private final LiveShowRepository showRepository;
 	private final LiveShowLotRepository lotRepository;
@@ -67,11 +73,16 @@ public class LiveShowService {
 	private final ApplicationEventPublisher eventPublisher;
 	private final PlatformTransactionManager transactionManager;
 	private final ArtistRepository artistRepository;
+	private final OrphanedLiveShowStageRepository orphanedStages;
 
 	@Transactional
 	public DetailResponse create(Long hostId, MemberRole role, CreateRequest request) {
 		if (role != MemberRole.CONSIGNOR) {
 			throw new LiveShowAccessDeniedException("위탁자만 라이브를 편성할 수 있습니다.");
+		}
+		// 방송 중에 뒤로 가서 다시 만드는 흐름을 막는다. 방송 중 라이브 1개의 최종 보장은 start()의 잠금 확인이다.
+		if (showRepository.existsByHostIdAndStatus(hostId, LiveShowStatus.LIVE)) {
+			throw new LiveShowConflictException(ALREADY_LIVE_MESSAGE);
 		}
 		if (request == null || request.lots() == null || request.lots().isEmpty()) {
 			throw new IllegalArgumentException("라이브에 넣을 작품을 1개 이상 골라주세요.");
@@ -173,24 +184,38 @@ public class LiveShowService {
 	 * 2) 스테이지를 만든다.
 	 * 3) 짧은 트랜잭션에서 행을 잠그고 다시 확인한 뒤 LIVE로 바꾼다.
 	 * 3)이 실패하면(동시 시작 요청, 커밋 실패 등) 만든 스테이지를 지워 고아 스테이지를 남기지 않는다.
+	 * 진행자당 방송 중 라이브는 1개다. 1)에서 먼저 거르고, 3)에서 진행자의 라이브를 모두 잠근 뒤 다시 확인한다.
 	 */
 	public DetailResponse start(Long showId, Long memberId) {
 		LiveShow snapshot = showRepository.findById(showId).orElseThrow(() -> new LiveShowNotFoundException(showId));
 		requireHost(snapshot, memberId);
 		requireScheduled(snapshot);
+		if (showRepository.existsByHostIdAndStatus(memberId, LiveShowStatus.LIVE)) {
+			throw new LiveShowConflictException(ALREADY_LIVE_MESSAGE);
+		}
 
 		String stageArn = ivsStageClient.createShowStage(showId);
 		try {
 			return writeTransaction().execute(status -> {
+				List<LiveShow> active = showRepository.findByHostIdAndStatusInForUpdate(memberId, ACTIVE_STATUSES);
 				LiveShow show = lockAsHost(showId, memberId);
 				requireScheduled(show);
+				if (active.stream().anyMatch(other -> other.isLive() && !other.getId().equals(showId))) {
+					throw new LiveShowConflictException(ALREADY_LIVE_MESSAGE);
+				}
 				show.start(stageArn, LocalDateTime.now());
 				List<LiveShowLot> lots = lotRepository.findByShowIdOrderByLotNo(showId);
 				publishState(show, lots);
 				return toDetail(show, lots);
 			});
 		} catch (RuntimeException e) {
-			deleteStageQuietly(stageArn, showId);
+			if (!deleteStageQuietly(stageArn)) {
+				try {
+					orphanedStages.enqueue(stageArn, Instant.now());
+				} catch (RuntimeException enqueueFailure) {
+					log.error("[LiveShow] 시작 실패 스테이지 정리 등록 실패: liveShowId={}", showId, enqueueFailure);
+				}
+			}
 			throw e;
 		}
 	}
@@ -292,12 +317,29 @@ public class LiveShowService {
 		return cleaned;
 	}
 
+	/** 시작 실패로 방송 행에 기록되지 않은 스테이지를 재시도한다. */
+	public int cleanUpOrphanedStages() {
+		Instant now = Instant.now();
+		int cleaned = 0;
+		for (OrphanedLiveShowStage stage : orphanedStages
+				.findTop50ByNextAttemptAtLessThanEqualOrderByNextAttemptAtAsc(now)) {
+			String stageArn = stage.getStageArn();
+			if (deleteStageQuietly(stageArn)) {
+				cleaned += orphanedStages.discard(stageArn);
+			} else {
+				// 계속 실패하는 요청 때문에 뒤에 대기 중인 요청의 처리가 밀리지 않게 한다.
+				orphanedStages.defer(stageArn, now, now.plus(Duration.ofMinutes(5)));
+			}
+		}
+		return cleaned;
+	}
+
 	/** 스테이지를 지우고 성공하면 stageArn을 비운다. 실패하면 stageArn을 남겨 정리 스케줄러가 다시 시도한다. */
 	private boolean deleteStageAndForget(Long showId, String stageArn) {
 		if (stageArn == null) {
 			return false;
 		}
-		if (!deleteStageQuietly(stageArn, showId)) {
+		if (!deleteStageQuietly(stageArn)) {
 			return false;
 		}
 		showRepository.clearStageArn(showId, stageArn);
@@ -305,7 +347,7 @@ public class LiveShowService {
 	}
 
 	/** 스테이지 삭제 실패가 원래 결과나 예외를 가리지 않게 한다. */
-	private boolean deleteStageQuietly(String stageArn, Long showId) {
+	private boolean deleteStageQuietly(String stageArn) {
 		if (stageArn == null) {
 			return true;
 		}
@@ -313,7 +355,7 @@ public class LiveShowService {
 			ivsStageClient.deleteStageIfExists(stageArn);
 			return true;
 		} catch (RuntimeException e) {
-			log.error("[LiveShow] IVS 스테이지 삭제 실패, 정리 스케줄러가 다시 시도: liveShowId={}", showId, e);
+			log.warn("[LiveShow] IVS 스테이지 삭제 실패", e);
 			return false;
 		}
 	}

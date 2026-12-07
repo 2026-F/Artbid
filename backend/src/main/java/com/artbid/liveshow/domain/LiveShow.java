@@ -15,7 +15,9 @@ import java.time.LocalDateTime;
 @Entity
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-@Table(name = "live_show", indexes = @Index(name = "idx_live_show_status", columnList = "status"))
+@Table(name = "live_show", indexes = {
+		@Index(name = "idx_live_show_status", columnList = "status"),
+		@Index(name = "idx_live_show_host_status", columnList = "hostId, status")})
 public class LiveShow {
 
 	public static final int MAX_TITLE_LENGTH = 100;
