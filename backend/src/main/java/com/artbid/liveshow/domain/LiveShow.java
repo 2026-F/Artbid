@@ -6,6 +6,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 
@@ -93,15 +94,17 @@ public class LiveShow {
 		return isLive() && publisherMissingSince != null;
 	}
 
-	/** 늦게 도착한 관측으로 더 최근에 확인한 연결을 덮어쓰지 않는다. */
-	public boolean observePublisher(boolean connected, Instant observedAt) {
+	/** 늦게 도착한 관측을 무시하고, 관측 공백을 이탈 기간에서 제외한다. */
+	public boolean observePublisher(boolean connected, Instant observedAt, Duration maxObservationGap) {
 		if (!isLive() || (publisherObservedAt != null && !observedAt.isAfter(publisherObservedAt))) {
 			return false;
 		}
+		boolean observationGap = publisherObservedAt != null
+				&& observedAt.isAfter(publisherObservedAt.plus(maxObservationGap));
 		publisherObservedAt = observedAt;
 		if (connected) {
 			publisherMissingSince = null;
-		} else if (publisherMissingSince == null) {
+		} else if (publisherMissingSince == null || observationGap) {
 			publisherMissingSince = observedAt;
 		}
 		return true;

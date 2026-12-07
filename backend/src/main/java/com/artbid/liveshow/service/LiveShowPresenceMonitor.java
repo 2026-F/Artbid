@@ -35,13 +35,17 @@ class LiveShowPresenceMonitor {
 	@PostConstruct
 	void start() {
 		if (enabled) {
-			worker.scheduleWithFixedDelay(this::check, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+			Duration reconnectGrace = Duration.ofMillis(graceMs);
+			// 조회 지연은 허용하되, 세 주기 넘게 관측이 비면 재연결 유예를 새로 계산한다.
+			Duration maxObservationGap = Duration.ofMillis(intervalMs).multipliedBy(3);
+			worker.scheduleWithFixedDelay(() -> check(reconnectGrace, maxObservationGap),
+					intervalMs, intervalMs, TimeUnit.MILLISECONDS);
 		}
 	}
 
-	private void check() {
+	private void check(Duration reconnectGrace, Duration maxObservationGap) {
 		try {
-			liveShowService.checkPublisherPresence(Duration.ofMillis(graceMs));
+			liveShowService.checkPublisherPresence(reconnectGrace, maxObservationGap);
 		} catch (RuntimeException e) {
 			log.warn("[LiveShow] 진행자 연결 확인 작업 실패", e);
 		}

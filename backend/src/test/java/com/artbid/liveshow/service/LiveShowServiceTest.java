@@ -57,6 +57,7 @@ class LiveShowServiceTest {
 	private static final Long SHOW_ID = 1L;
 	private static final Instant FIRST_CHECK = Instant.parse("2026-12-04T04:00:00Z");
 	private static final Duration RECONNECT_GRACE = Duration.ofMinutes(2);
+	private static final Duration MAX_OBSERVATION_GAP = Duration.ofSeconds(45);
 
 	private LiveShowRepository showRepository;
 	private LiveShowLotRepository lotRepository;
@@ -315,13 +316,13 @@ class LiveShowServiceTest {
 		LiveShow show = liveShow(LiveShowStatus.LIVE);
 		lots();
 
-		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK, RECONNECT_GRACE);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK, RECONNECT_GRACE, MAX_OBSERVATION_GAP);
 		assertThat(service.getState(SHOW_ID).hostReconnecting()).isTrue();
 		assertThat(service.getDetail(SHOW_ID).hostReconnecting()).isTrue();
 
-		service.recordPublisherPresence(SHOW_ID, true, FIRST_CHECK.plusSeconds(90), RECONNECT_GRACE);
+		service.recordPublisherPresence(SHOW_ID, true, FIRST_CHECK.plusSeconds(90), RECONNECT_GRACE, MAX_OBSERVATION_GAP);
 		// 먼저 보냈으나 늦게 돌아온 IVS 조회가 재연결을 취소하면 안 된다.
-		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(60), RECONNECT_GRACE);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(60), RECONNECT_GRACE, MAX_OBSERVATION_GAP);
 
 		assertThat(show.isLive()).isTrue();
 		assertThat(show.isHostReconnecting()).isFalse();
@@ -342,10 +343,12 @@ class LiveShowServiceTest {
 		LocalDateTime bidDeadline = current.getAuctionEndAt();
 		clearInvocations(eventPublisher, transactionManager);
 
-		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK, RECONNECT_GRACE);
-		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(119), RECONNECT_GRACE);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK, RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(45), RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(90), RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plusSeconds(119), RECONNECT_GRACE, MAX_OBSERVATION_GAP);
 		assertThat(show.isLive()).isTrue();
-		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plus(RECONNECT_GRACE), RECONNECT_GRACE);
+		service.recordPublisherPresence(SHOW_ID, false, FIRST_CHECK.plus(RECONNECT_GRACE), RECONNECT_GRACE, MAX_OBSERVATION_GAP);
 
 		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.ENDED);
 		assertThat(show.isHostReconnecting()).isFalse();
@@ -355,7 +358,7 @@ class LiveShowServiceTest {
 		verify(eventPublisher).publishEvent(argThat((Object event) ->
 				event instanceof LiveShowStateChangedEvent changed && changed.state().status() == LiveShowStatus.ENDED));
 		InOrder order = inOrder(transactionManager, ivsStageClient);
-		order.verify(transactionManager, times(3)).commit(any());
+		order.verify(transactionManager, times(5)).commit(any());
 		order.verify(ivsStageClient).deleteStageIfExists("arn:stage");
 	}
 
@@ -366,11 +369,49 @@ class LiveShowServiceTest {
 		when(ivsStageClient.hasConnectedShowPublisher("arn:stage", HOST_ID))
 				.thenThrow(new RuntimeException("IVS temporarily unavailable"));
 
-		service.checkPublisherPresence(RECONNECT_GRACE);
+		service.checkPublisherPresence(RECONNECT_GRACE, MAX_OBSERVATION_GAP);
 
 		assertThat(show.isLive()).isTrue();
 		assertThat(show.isHostReconnecting()).isFalse();
 		verifyNoInteractions(eventPublisher, transactionManager);
+	}
+
+	@Test
+	void 긴_IVS_조회_공백_뒤에도_진행자가_없으면_유예를_새로_시작한다() {
+		LiveShow show = liveShow(LiveShowStatus.LIVE);
+		lots();
+		Instant firstMissing = Instant.now().minus(RECONNECT_GRACE).minusSeconds(10);
+		service.recordPublisherPresence(SHOW_ID, false, firstMissing, RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		when(showRepository.findByStatusOrderByIdDesc(LiveShowStatus.LIVE)).thenReturn(List.of(show));
+		when(ivsStageClient.hasConnectedShowPublisher("arn:stage", HOST_ID))
+				.thenThrow(new IllegalStateException("IVS unavailable"), new IllegalStateException("IVS unavailable"))
+				.thenReturn(false);
+
+		service.checkPublisherPresence(RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		service.checkPublisherPresence(RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		assertThat(show.getPublisherMissingSince()).isEqualTo(firstMissing);
+
+		service.checkPublisherPresence(RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.LIVE);
+		assertThat(show.isHostReconnecting()).isTrue();
+		Instant missingAfterRecovery = show.getPublisherMissingSince();
+		assertThat(missingAfterRecovery).isAfter(firstMissing.plus(RECONNECT_GRACE));
+		verify(ivsStageClient, never()).deleteStageIfExists(any());
+		verify(eventPublisher, times(1)).publishEvent(any(LiveShowStateChangedEvent.class));
+
+		service.recordPublisherPresence(SHOW_ID, false, missingAfterRecovery.plusSeconds(45),
+				RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		service.recordPublisherPresence(SHOW_ID, false, missingAfterRecovery.plusSeconds(90),
+				RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		service.recordPublisherPresence(SHOW_ID, false, missingAfterRecovery.plus(RECONNECT_GRACE).minusSeconds(1),
+				RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		assertThat(show.isLive()).isTrue();
+
+		service.recordPublisherPresence(SHOW_ID, false, missingAfterRecovery.plus(RECONNECT_GRACE),
+				RECONNECT_GRACE, MAX_OBSERVATION_GAP);
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.ENDED);
+		verify(ivsStageClient).deleteStageIfExists("arn:stage");
 	}
 
 	@Test

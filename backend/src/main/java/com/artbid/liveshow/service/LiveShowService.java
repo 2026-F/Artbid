@@ -269,27 +269,28 @@ public class LiveShowService {
 		return new EndResult(show.getStageArn(), toDetail(show, remaining));
 	}
 
-	public void checkPublisherPresence(Duration reconnectGrace) {
+	public void checkPublisherPresence(Duration reconnectGrace, Duration maxObservationGap) {
 		for (LiveShow show : showRepository.findByStatusOrderByIdDesc(LiveShowStatus.LIVE)) {
 			try {
 				Instant checkedAt = Instant.now();
 				boolean connected = show.getStageArn() != null
 						&& ivsStageClient.hasConnectedShowPublisher(show.getStageArn(), show.getHostId());
-				recordPublisherPresence(show.getId(), connected, checkedAt, reconnectGrace);
+				recordPublisherPresence(show.getId(), connected, checkedAt, reconnectGrace, maxObservationGap);
 			} catch (RuntimeException e) {
 				log.warn("[LiveShow] 진행자 연결 확인 실패: liveShowId={}", show.getId(), e);
 			}
 		}
 	}
 
-	void recordPublisherPresence(Long showId, boolean connected, Instant checkedAt, Duration reconnectGrace) {
+	void recordPublisherPresence(Long showId, boolean connected, Instant checkedAt,
+			Duration reconnectGrace, Duration maxObservationGap) {
 		EndResult ended = writeTransaction().execute(status -> {
 			LiveShow show = showRepository.findByIdForUpdate(showId).orElse(null);
 			if (show == null) {
 				return null;
 			}
 			boolean wasReconnecting = show.isHostReconnecting();
-			if (!show.observePublisher(connected, checkedAt)) {
+			if (!show.observePublisher(connected, checkedAt, maxObservationGap)) {
 				return null;
 			}
 			if (!connected && !checkedAt.isBefore(show.getPublisherMissingSince().plus(reconnectGrace))) {
