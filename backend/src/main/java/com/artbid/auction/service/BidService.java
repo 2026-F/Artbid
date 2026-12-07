@@ -33,6 +33,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -198,10 +200,13 @@ public class BidService {
 				.build();
 	}
 
-	//경매 입찰 내역 조회
+	//경매 입찰 내역 조회. 화면이 처음 열릴 때 지금까지의 입찰 현황을 채우는 데 쓴다.
 	public List<BidResponse> getBids(Long auctionId) {
-		return bidRepository.findHistory(auctionId).stream()
-				.map(BidResponse::from)
+		List<Bid> bids = bidRepository.findHistory(auctionId);
+		// 입찰자 수만큼 조회하지 않도록 한 번에 모아서 조회한다
+		Map<Long, String> nicknames = nicknamesOf(bids.stream().map(Bid::getBidderId).distinct().toList());
+		return bids.stream()
+				.map(bid -> BidResponse.from(bid, nicknames.getOrDefault(bid.getBidderId(), ANONYMOUS_NICKNAME)))
 				.toList();
 	}
 
@@ -314,6 +319,16 @@ public class BidService {
 				.orElse(ANONYMOUS_NICKNAME);
 	}
 
+	// 여러 회원의 닉네임을 한 번에 조회한다. 닉네임이 없는 회원은 결과에서 빠진다(호출하는 쪽에서 익명 처리).
+	private Map<Long, String> nicknamesOf(List<Long> memberIds) {
+		if (memberIds.isEmpty()) {
+			return Map.of();
+		}
+		return memberRepository.findAllById(memberIds).stream()
+				.filter(Member::hasNickname)
+				.collect(Collectors.toMap(Member::getId, Member::getNickname));
+	}
+
 	public record BidResult(Long currentPrice, LocalDateTime auctionEndAt, boolean extended) {
 	}
 
@@ -326,11 +341,13 @@ public class BidService {
 	public record MyBidPage(List<MyBid> content, int page, int size, long totalElements, int totalPages) {
 	}
 
+	// nickname: 입찰자 닉네임(없으면 "익명 입찰자"). 입찰 현황 화면에 실명 대신 보여 준다.
+	// bidderId는 기존 화면 호환용으로 남겨 둔다. 화면이 닉네임만 쓰게 되면 빼는 것이 좋다(공개 API에 회원 번호가 보인다).
 	public record BidResponse(Long bidId, Long bidderId, Long price, LocalDateTime createdAt,
-							  boolean canceled, LocalDateTime canceledAt) {
-		public static BidResponse from(Bid bid) {
+							  boolean canceled, LocalDateTime canceledAt, String nickname) {
+		public static BidResponse from(Bid bid, String nickname) {
 			return new BidResponse(bid.getId(), bid.getBidderId(), bid.getPrice(),
-					bid.getCreatedAt(), bid.isCanceled(), bid.getCancelAt());
+					bid.getCreatedAt(), bid.isCanceled(), bid.getCancelAt(), nickname);
 		}
 	}
 }
