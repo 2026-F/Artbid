@@ -4,12 +4,16 @@ import com.artbid.auction.domain.Auction;
 import com.artbid.auction.domain.Bid;
 import com.artbid.auction.live.AuctionLiveChangedEvent;
 import com.artbid.auction.live.AuctionLiveReason;
+import com.artbid.auction.live.AuctionLiveSseEvents;
 import com.artbid.auction.live.AuctionLiveState;
+import com.artbid.auction.live.BidActivity;
 import com.artbid.auction.repository.AuctionRepository;
 import com.artbid.auction.repository.BidRepository;
 import com.artbid.common.exception.BidTemporarilyUnavailableException;
 import com.artbid.common.exception.InvalidBidException;
 import com.artbid.infra.realtime.AuctionSseRegistry;
+import com.artbid.member.domain.Member;
+import com.artbid.member.repository.MemberRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
@@ -49,6 +53,11 @@ public class BidService {
 	private final ApplicationEventPublisher eventPublisher;
 	private final AuctionPriceRedisService priceRedisService;
 	private final PlatformTransactionManager transactionManager;
+	// 입찰 현황에 입찰자 닉네임을 넣으려고 조회한다
+	private final MemberRepository memberRepository;
+
+	// 닉네임을 아직 정하지 않은 회원이 입찰했을 때 현황에 보이는 이름
+	static final String ANONYMOUS_NICKNAME = "익명 입찰자";
 
 	//입찰 취소
 	@Transactional
@@ -79,6 +88,8 @@ public class BidService {
 		BidResult result = new BidResult(auction.getCurrentPrice(), auction.getAuctionEndAt(), false);
 		broadcastAfterCommit(auctionId, result); // 기존 화면 호환용 이름 없는 이벤트. 유지한다.
 		publishLiveChanged(auction, now, AuctionLiveReason.BID_CANCELED, false);
+		// 입찰 현황에 "누가 취소했는지"를 알린다. 커밋 뒤에 보낸다.
+		broadcastActivityAfterCommit(auctionId, bidderId, BidActivity.Type.CANCELED, latestBid.getPrice(), now);
 		return result;
 	}
 
@@ -154,6 +165,8 @@ public class BidService {
 				BidResult result = new BidResult(price, decision.auctionEndAt(), decision.extended());
 				broadcastAfterCommit(auctionId, result);
 				publishLiveChanged(winningState(auctionId, price, decision), now, AuctionLiveReason.BID, decision.extended());
+				// 입찰 현황에 "누가 얼마에 입찰했는지"를 알린다. 닉네임 조회와 전송은 커밋 뒤에 한다.
+				broadcastActivityAfterCommit(auctionId, bidderId, BidActivity.Type.BID, price, now);
 				return result;
 			});
 
@@ -264,6 +277,41 @@ public class BidService {
 		} else {
 			sseRegistry.broadcast(auctionId, result);
 		}
+	}
+
+	// 입찰 현황(bid-activity)을 커밋 뒤에 보낸다. 롤백된 입찰이 현황에 보이면 안 되기 때문이다.
+	// 닉네임 조회도 커밋 뒤에 한다. 이긴 입찰의 트랜잭션은 경매 행 락을 잡고 있어서,
+	// 그 안에서 조회하면 다른 입찰이 그만큼 더 기다린다.
+	// 커밋 뒤(afterCommit)에도 같은 DB 연결로 읽기는 할 수 있다. 쓰기는 반영되지 않지만 여기서는 읽기만 한다.
+	// 현황은 부가 정보라 조회나 전송이 실패해도 입찰 결과(이미 커밋됨)에는 영향을 주지 않는다.
+	private void broadcastActivityAfterCommit(Long auctionId, Long bidderId, BidActivity.Type type,
+											  Long price, LocalDateTime at) {
+		Runnable send = () -> {
+			try {
+				BidActivity activity = new BidActivity(auctionId, type, price, nicknameOf(bidderId), at);
+				sseRegistry.broadcastEvent(auctionId, AuctionLiveSseEvents.BID_ACTIVITY, activity);
+			} catch (RuntimeException e) {
+				log.warn("[입찰] auctionId={} 입찰 현황 전송 실패: {}", auctionId, e.getMessage());
+			}
+		};
+		if (TransactionSynchronizationManager.isSynchronizationActive()) {
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void afterCommit() {
+					send.run();
+				}
+			});
+		} else {
+			send.run(); // 트랜잭션 밖에서 호출되면(단위 테스트 등) 바로 보낸다
+		}
+	}
+
+	// 회원 한 명의 닉네임. 회원이 없거나 닉네임을 정하지 않았으면 "익명 입찰자"
+	private String nicknameOf(Long memberId) {
+		return memberRepository.findById(memberId)
+				.filter(Member::hasNickname)
+				.map(Member::getNickname)
+				.orElse(ANONYMOUS_NICKNAME);
 	}
 
 	public record BidResult(Long currentPrice, LocalDateTime auctionEndAt, boolean extended) {

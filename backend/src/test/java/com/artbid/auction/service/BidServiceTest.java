@@ -10,6 +10,7 @@ import com.artbid.auction.repository.BidRepository;
 import com.artbid.common.exception.BidTemporarilyUnavailableException;
 import com.artbid.common.exception.InvalidBidException;
 import com.artbid.infra.realtime.AuctionSseRegistry;
+import com.artbid.member.repository.MemberRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,6 +65,8 @@ import static org.mockito.Mockito.lenient;
 	private AuctionPriceRedisService priceRedisService;
 	@Mock
 	private PlatformTransactionManager transactionManager;
+	@Mock
+	private MemberRepository memberRepository;
 
 	private BidService bidService;
 
@@ -72,7 +75,8 @@ import static org.mockito.Mockito.lenient;
 
 	@BeforeEach
 	void setUp() {
-		bidService = new BidService(auctionRepository, bidRepository, sseRegistry, eventPublisher, priceRedisService, transactionManager);
+		bidService = new BidService(auctionRepository, bidRepository, sseRegistry, eventPublisher,
+				priceRedisService, transactionManager, memberRepository);
 		ReflectionTestUtils.setField(bidService, "entityManager", entityManager);
 
 		// lockAuctionOrThrow()가 cancelBid/submitBid 진입 시 항상 먼저 실행하는
