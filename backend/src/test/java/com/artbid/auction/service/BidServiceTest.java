@@ -10,6 +10,10 @@ import com.artbid.auction.repository.BidRepository;
 import com.artbid.common.exception.BidTemporarilyUnavailableException;
 import com.artbid.common.exception.InvalidBidException;
 import com.artbid.infra.realtime.AuctionSseRegistry;
+import com.artbid.auction.live.AuctionLiveSseEvents;
+import com.artbid.auction.live.BidActivity;
+import com.artbid.member.domain.Member;
+import com.artbid.member.domain.MemberRole;
 import com.artbid.member.repository.MemberRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -496,5 +500,115 @@ import static org.mockito.Mockito.lenient;
 		// Redis는 이겼다고 기록했는데 DB엔 못 들어갔으니 캐시를 지워야 한다
 		verify(priceRedisService).invalidate(AUCTION_ID);
 		verify(eventPublisher, never()).publishEvent(any(Object.class));
+	}
+
+	// ---------------------------------------------------------------------
+	// 입찰 현황(bid-activity): 누가 얼마에 입찰·취소했는지 닉네임으로 알린다
+	// ---------------------------------------------------------------------
+
+	private Member member(Long id, String nickname) {
+		Member member = Member.signUp("m" + id + "@example.com", "hashed", "김실명", MemberRole.BIDDER);
+		member.updateNickname(nickname); // null이면 닉네임 없는 회원
+		ReflectionTestUtils.setField(member, "id", id); // 저장하지 않은 엔티티라 ID를 직접 넣는다
+		return member;
+	}
+
+	private BidActivity sentActivity() {
+		ArgumentCaptor<BidActivity> captor = ArgumentCaptor.forClass(BidActivity.class);
+		verify(sseRegistry).broadcastEvent(eq(AUCTION_ID), eq(AuctionLiveSseEvents.BID_ACTIVITY), captor.capture());
+		return captor.getValue();
+	}
+
+	@Test
+	void 이긴_입찰은_입찰자_닉네임을_담아_입찰_현황을_보낸다() {
+		stubRedis(16_000L, win(16_000L));
+		when(auctionRepository.updateIfHigherPrice(AUCTION_ID, 16_000L, END_AT, AuctionStatus.ONGOING)).thenReturn(1);
+		when(memberRepository.findById(BIDDER_ID)).thenReturn(Optional.of(member(BIDDER_ID, "그림좋아")));
+
+		bidService.submitBid(AUCTION_ID, BIDDER_ID, 16_000L);
+
+		BidActivity activity = sentActivity();
+		assertThat(activity.auctionId()).isEqualTo(AUCTION_ID);
+		assertThat(activity.type()).isEqualTo(BidActivity.Type.BID);
+		assertThat(activity.price()).isEqualTo(16_000L);
+		assertThat(activity.nickname()).isEqualTo("그림좋아");
+	}
+
+	@Test
+	void 닉네임이_없는_회원의_입찰은_익명_입찰자로_보낸다() {
+		stubRedis(16_000L, win(16_000L));
+		when(auctionRepository.updateIfHigherPrice(AUCTION_ID, 16_000L, END_AT, AuctionStatus.ONGOING)).thenReturn(1);
+		when(memberRepository.findById(BIDDER_ID)).thenReturn(Optional.of(member(BIDDER_ID, null)));
+
+		bidService.submitBid(AUCTION_ID, BIDDER_ID, 16_000L);
+
+		assertThat(sentActivity().nickname()).isEqualTo(BidService.ANONYMOUS_NICKNAME);
+	}
+
+	@Test
+	void 입찰_현황은_커밋된_뒤에_보내고_닉네임도_그때_조회한다() {
+		stubRedis(16_000L, win(16_000L));
+		when(auctionRepository.updateIfHigherPrice(AUCTION_ID, 16_000L, END_AT, AuctionStatus.ONGOING)).thenReturn(1);
+
+		// 실제 트랜잭션처럼 동기화를 켜서 afterCommit 콜백이 등록되는지 확인한다
+		TransactionSynchronizationManager.initSynchronization();
+		try {
+			bidService.submitBid(AUCTION_ID, BIDDER_ID, 16_000L);
+
+			// 커밋 전: 경매 행 락을 쥔 채로 회원을 조회하거나 현황을 보내면 안 된다
+			verify(memberRepository, never()).findById(any());
+			verify(sseRegistry, never()).broadcastEvent(any(), eq(AuctionLiveSseEvents.BID_ACTIVITY), any());
+
+			// 커밋됐다고 가정하고 등록된 afterCommit 콜백을 실행한다
+			TransactionSynchronizationManager.getSynchronizations()
+					.forEach(TransactionSynchronization::afterCommit);
+
+			verify(memberRepository).findById(BIDDER_ID);
+			assertThat(sentActivity().type()).isEqualTo(BidActivity.Type.BID);
+		} finally {
+			TransactionSynchronizationManager.clearSynchronization();
+		}
+	}
+
+	@Test
+	void 닉네임_조회가_실패해도_입찰은_성공으로_끝난다() {
+		stubRedis(16_000L, win(16_000L));
+		when(auctionRepository.updateIfHigherPrice(AUCTION_ID, 16_000L, END_AT, AuctionStatus.ONGOING)).thenReturn(1);
+		when(memberRepository.findById(BIDDER_ID)).thenThrow(new RuntimeException("DB 조회 실패 시뮬레이션"));
+
+		BidService.BidResult result = bidService.submitBid(AUCTION_ID, BIDDER_ID, 16_000L);
+
+		// 현황은 부가 정보라 실패해도 입찰 결과는 그대로이고, 현황만 보내지 않는다
+		assertThat(result.currentPrice()).isEqualTo(16_000L);
+		verify(sseRegistry, never()).broadcastEvent(any(), eq(AuctionLiveSseEvents.BID_ACTIVITY), any());
+	}
+
+	@Test
+	void 입찰을_취소하면_취소한_가격과_닉네임으로_입찰_현황을_보낸다() {
+		stubCancelableAuction(); // 15,000원 입찰을 취소하는 상황
+		when(memberRepository.findById(BIDDER_ID)).thenReturn(Optional.of(member(BIDDER_ID, "그림좋아")));
+
+		bidService.cancelBid(AUCTION_ID, BIDDER_ID);
+
+		BidActivity activity = sentActivity();
+		assertThat(activity.type()).isEqualTo(BidActivity.Type.CANCELED);
+		assertThat(activity.price()).isEqualTo(15_000L);
+		assertThat(activity.nickname()).isEqualTo("그림좋아");
+	}
+
+	@Test
+	void 입찰_내역은_입찰자마다_닉네임을_붙이고_닉네임이_없으면_익명으로_보여준다() {
+		LocalDateTime now = LocalDateTime.now();
+		when(bidRepository.findHistory(AUCTION_ID)).thenReturn(List.of(
+				new Bid(AUCTION_ID, 10L, 15_000L, now),
+				new Bid(AUCTION_ID, 20L, 12_000L, now.minusMinutes(1))));
+		// 10번은 닉네임 있음, 20번은 닉네임 없음
+		when(memberRepository.findAllById(List.of(10L, 20L)))
+				.thenReturn(List.of(member(10L, "그림좋아"), member(20L, null)));
+
+		List<BidService.BidResponse> history = bidService.getBids(AUCTION_ID);
+
+		assertThat(history).extracting(BidService.BidResponse::nickname)
+				.containsExactly("그림좋아", BidService.ANONYMOUS_NICKNAME);
 	}
 }
