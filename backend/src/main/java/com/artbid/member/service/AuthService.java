@@ -1,6 +1,7 @@
 package com.artbid.member.service;
 
 import com.artbid.member.auth.JwtTokenProvider;
+import com.artbid.member.auth.SessionStore;
 import com.artbid.member.domain.Member;
 import com.artbid.member.domain.MemberRole;
 import com.artbid.member.dto.LoginResponse;
@@ -19,6 +20,7 @@ public class AuthService {
     private final MemberRepository memberRepository;
     private final JwtTokenProvider jwtTokenProvider;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
+    private final SessionStore sessionStore;
 
     @Transactional
     public Member signUp(String email, String password,String name){
@@ -40,7 +42,9 @@ public class AuthService {
             throw new IllegalArgumentException("이메일 또는 비밀번호가 올바르지 않습니다.");
         }
 
-        return new LoginResponse(jwtTokenProvider.generateToken(member.getId(), member.getRole()), member.getId());
-
+        // 비밀번호 확인 뒤에 새 세션을 만든다. 틀린 비밀번호로 남의 세션을 끊을 수 없게 하기 위해서다.
+        String sessionId = sessionStore.startNewSession(member.getId());
+        return new LoginResponse(
+                jwtTokenProvider.generateToken(member.getId(), member.getRole(), sessionId), member.getId());
     }
 }

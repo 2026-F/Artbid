@@ -129,4 +129,22 @@ class JwtTokenProviderTest {
             executor.shutdownNow();
         }
     }
+
+    @Test
+    void 세션ID를_넣어_발급하면_해석할_때_같은_세션ID가_나온다() {
+        String token = provider.generateToken(7L, MemberRole.BIDDER, "sid-123");
+
+        JwtTokenProvider.TokenClaims claims = provider.parse(token);
+
+        assertThat(claims.memberId()).isEqualTo(7L);
+        assertThat(claims.sessionId()).isEqualTo("sid-123");
+    }
+
+    @Test
+    void 세션ID_없이_발급한_토큰은_세션ID가_null이다() {
+        // 중복 로그인 차단 도입 전에 발급된 토큰과 같은 모양. 세션 확인을 통과시키기 위해 null이어야 한다.
+        JwtTokenProvider.TokenClaims claims = provider.parse(provider.generateToken(7L, MemberRole.BIDDER));
+
+        assertThat(claims.sessionId()).isNull();
+    }
 }
