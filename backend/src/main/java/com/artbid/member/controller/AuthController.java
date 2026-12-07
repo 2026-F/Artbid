@@ -36,7 +36,7 @@ public class AuthController {
 
     @PostMapping("/signup")
     public ResponseEntity<MemberResponse> signUp(@Valid @RequestBody SignUpRequest request){
-        Member member = authService.signUp(request.email(),request.password(),  request.name());
+        Member member = authService.signUp(request.email(), request.password(), request.name(), request.nickname());
         return ResponseEntity.status(HttpStatus.CREATED).body(MemberResponse.from(member));
     }
 
