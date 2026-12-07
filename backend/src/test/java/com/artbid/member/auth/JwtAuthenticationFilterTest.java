@@ -118,4 +118,39 @@ class JwtAuthenticationFilterTest {
         assertThat(passed.getUserPrincipal().getName()).isEqualTo("7");
         assertThat(passed.getAttribute(JwtAuthenticationFilter.SESSION_ATTRIBUTE)).isEqualTo("sid-1");
     }
+
+    @Test
+    void 세션이_바뀐_토큰이_붙어_있어도_로그인_요청은_막지_않는다() throws Exception {
+        // 프론트는 저장된 토큰을 모든 요청에 붙인다. 다른 기기 로그인으로 세션이 바뀐 기기가 다시 로그인하는 상황
+        when(provider.parse("old-token")).thenReturn(new JwtTokenProvider.TokenClaims(7L, MemberRole.BIDDER, "old-sid"));
+        when(sessionStore.isCurrent(7L, "old-sid")).thenReturn(false);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auth/login");
+        request.addHeader("Authorization", "Bearer old-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        // 401로 끝나지 않고 컨트롤러(로그인)까지 넘어간다
+        assertThat(chain.getRequest()).isNotNull();
+        assertThat(response.getStatus()).isEqualTo(200);
+        verify(sessionStore, never()).isCurrent(anyLong(), any());
+    }
+
+    @Test
+    void 세션이_바뀐_토큰으로_인증_API가_아닌_요청을_보내면_여전히_401이다() throws Exception {
+        // 인증 API만 예외다. 같은 옛 토큰으로 입찰 같은 일반 API를 부르면 막힌다.
+        when(provider.parse("old-token")).thenReturn(new JwtTokenProvider.TokenClaims(7L, MemberRole.BIDDER, "old-sid"));
+        when(sessionStore.isCurrent(7L, "old-sid")).thenReturn(false);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auctions/1/bids");
+        request.addHeader("Authorization", "Bearer old-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(chain.getRequest()).isNull();
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).contains("SESSION_REPLACED");
+    }
 }

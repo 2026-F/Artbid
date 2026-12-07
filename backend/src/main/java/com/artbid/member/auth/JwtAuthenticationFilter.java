@@ -44,7 +44,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             if (claims != null) {
                 // 다른 기기에서 새로 로그인해 이 토큰의 세션이 끝났으면 바로 401.
                 // 그냥 비로그인으로 넘기면 프론트가 "토큰 만료"와 "다른 기기 로그인"을 구분할 수 없다.
-                if (!sessionStore.isCurrent(claims.memberId(), claims.sessionId())) {
+                // 단, 로그인·회원가입·로그아웃(/api/auth/**)은 확인하지 않는다.
+                // 프론트는 저장된 토큰을 모든 요청에 붙이므로, 확인하면 옛 토큰을 가진 기기가 다시 로그인할 수 없다.
+                // 로그아웃은 SessionStore.endSession이 "내 세션일 때만" 지우므로 옛 토큰으로 불러도 새 로그인을 지우지 않는다.
+                if (!isAuthEndpoint(request) && !sessionStore.isCurrent(claims.memberId(), claims.sessionId())) {
                     writeSessionReplaced(response);
                     return;
                 }
@@ -67,6 +70,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         response.setContentType("application/json;charset=UTF-8");
         response.getWriter().write(
                 "{\"code\":\"SESSION_REPLACED\",\"message\":\"다른 기기에서 로그인되어 로그아웃됐어요. 다시 로그인해 주세요.\"}");
+    }
+
+    // 로그인·회원가입·로그아웃 요청인지. 이 요청들은 세션이 바뀐 옛 토큰이 붙어 와도 막지 않는다.
+    private static boolean isAuthEndpoint(HttpServletRequest request) {
+        return request.getRequestURI().startsWith("/api/auth/");
     }
 
 
