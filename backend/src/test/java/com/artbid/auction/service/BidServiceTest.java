@@ -33,12 +33,21 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -671,5 +680,93 @@ import static org.mockito.Mockito.lenient;
 		BidService.BidResponse row = bidService.getBids(AUCTION_ID).get(0);
 		assertThat(row.bidId()).isEqualTo(event.bidId());
 		assertThat(row.canceled()).isTrue();
+	}
+
+	// ---------------------------------------------------------------------
+	// 이벤트 도착 순서가 커밋 순서와 달라도 version으로 되돌릴 수 있다
+	// ---------------------------------------------------------------------
+
+	@Test
+	void 취소_이벤트가_입찰_이벤트보다_먼저_도착해도_version으로_커밋_순서를_되돌릴_수_있다() {
+		// 1) 입찰 A가 커밋됐지만, 커밋 뒤 전송(닉네임 조회 포함)이 늦어지는 상황을 만든다
+		stubRedis(15_000L, win(15_000L));
+		when(auctionRepository.updateIfHigherPrice(AUCTION_ID, 15_000L, END_AT, AuctionStatus.ONGOING)).thenReturn(1);
+		List<TransactionSynchronization> delayedBidSend;
+		TransactionSynchronizationManager.initSynchronization();
+		try {
+			bidService.submitBid(AUCTION_ID, BIDDER_ID, 15_000L);
+			// 커밋 뒤에 실행될 작업(입찰 A 전송)을 꺼내 두고 아직 실행하지 않는다
+			delayedBidSend = List.copyOf(TransactionSynchronizationManager.getSynchronizations());
+		} finally {
+			TransactionSynchronizationManager.clearSynchronization();
+		}
+
+		// 2) 그 사이 입찰 A의 취소가 커밋되고 먼저 전송된다(트랜잭션 밖이라 바로 전송)
+		Auction auction = auctionWithCurrentPrice(15_000L);
+		Bid bidA = new Bid(AUCTION_ID, BIDDER_ID, 15_000L, LocalDateTime.now());
+		ReflectionTestUtils.setField(bidA, "id", SAVED_BID_ID); // 1)에서 저장된 바로 그 입찰
+		when(auctionRepository.findByIdForUpdate(AUCTION_ID)).thenReturn(Optional.of(auction));
+		when(bidRepository.findMyLatestBid(eq(AUCTION_ID), eq(BIDDER_ID), any(Limit.class)))
+				.thenReturn(Optional.of(bidA));
+		when(bidRepository.findTopBid(eq(AUCTION_ID), any(Limit.class))).thenReturn(Optional.empty());
+		bidService.cancelBid(AUCTION_ID, BIDDER_ID);
+
+		// 3) 늦어졌던 입찰 A의 전송이 이제야 실행된다
+		delayedBidSend.forEach(TransactionSynchronization::afterCommit);
+
+		ArgumentCaptor<BidActivity> captor = ArgumentCaptor.forClass(BidActivity.class);
+		verify(sseRegistry, times(2))
+				.broadcastEvent(eq(AUCTION_ID), eq(AuctionLiveSseEvents.BID_ACTIVITY), captor.capture());
+		List<BidActivity> arrived = captor.getAllValues();
+
+		// 도착 순서는 CANCELED → BID (커밋 순서와 반대)
+		assertThat(arrived).extracting(BidActivity::type)
+				.containsExactly(BidActivity.Type.CANCELED, BidActivity.Type.BID);
+		BidActivity canceled = arrived.get(0);
+		BidActivity bid = arrived.get(1);
+		// 같은 입찰이고, version은 커밋 순서대로 BID < CANCELED
+		assertThat(canceled.bidId()).isEqualTo(bid.bidId());
+		assertThat(bid.version()).isLessThan(canceled.version());
+
+		// 화면 규칙: bidId별로 가장 큰 version만 반영 → 도착 순서와 상관없이 최종 상태는 "취소"
+		Map<Long, BidActivity> screen = new HashMap<>();
+		arrived.forEach(event -> screen.merge(event.bidId(), event,
+				(current, incoming) -> incoming.version() > current.version() ? incoming : current));
+		assertThat(screen.get(SAVED_BID_ID).type()).isEqualTo(BidActivity.Type.CANCELED);
+	}
+
+	@Test
+	void 여러_입찰이_동시에_들어와도_입찰_현황_version은_겹치지_않는다() throws Exception {
+		// 가격과 상관없이 모두 이긴 입찰로 처리해서, 동시에 버전을 매기는 상황만 만든다
+		when(priceRedisService.tryBid(eq(AUCTION_ID), anyLong(), any(LocalDateTime.class)))
+				.thenAnswer(invocation -> win(invocation.<Long>getArgument(1)));
+		when(auctionRepository.updateIfHigherPrice(eq(AUCTION_ID), anyLong(), eq(END_AT), eq(AuctionStatus.ONGOING)))
+				.thenReturn(1);
+
+		int threads = 32;
+		ExecutorService pool = Executors.newFixedThreadPool(threads);
+		CountDownLatch start = new CountDownLatch(1); // 모든 스레드를 같은 순간에 출발시킨다
+		List<Future<BidService.BidResult>> results = new ArrayList<>();
+		try {
+			for (int i = 0; i < threads; i++) {
+				long price = 20_000L + i * 1_000L;
+				results.add(pool.submit(() -> {
+					start.await();
+					return bidService.submitBid(AUCTION_ID, BIDDER_ID, price);
+				}));
+			}
+			start.countDown();
+			for (Future<BidService.BidResult> result : results) {
+				result.get(10, TimeUnit.SECONDS);
+			}
+		} finally {
+			pool.shutdownNow();
+		}
+
+		ArgumentCaptor<BidActivity> captor = ArgumentCaptor.forClass(BidActivity.class);
+		verify(sseRegistry, times(threads))
+				.broadcastEvent(eq(AUCTION_ID), eq(AuctionLiveSseEvents.BID_ACTIVITY), captor.capture());
+		// 같은 마이크로초에 겹쳐도 version이 같으면 화면이 순서를 정할 수 없으므로 모두 달라야 한다
+		assertThat(captor.getAllValues()).extracting(BidActivity::version).doesNotHaveDuplicates();
 	}
 }
