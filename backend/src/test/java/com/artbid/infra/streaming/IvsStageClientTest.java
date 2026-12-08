@@ -9,10 +9,17 @@ import software.amazon.awssdk.services.ivsrealtime.model.CreateParticipantTokenR
 import software.amazon.awssdk.services.ivsrealtime.model.CreateStageRequest;
 import software.amazon.awssdk.services.ivsrealtime.model.CreateStageResponse;
 import software.amazon.awssdk.services.ivsrealtime.model.DeleteStageRequest;
+import software.amazon.awssdk.services.ivsrealtime.model.GetStageRequest;
+import software.amazon.awssdk.services.ivsrealtime.model.GetStageResponse;
+import software.amazon.awssdk.services.ivsrealtime.model.ListParticipantsRequest;
+import software.amazon.awssdk.services.ivsrealtime.model.ListParticipantsResponse;
+import software.amazon.awssdk.services.ivsrealtime.model.ParticipantState;
+import software.amazon.awssdk.services.ivsrealtime.model.ParticipantSummary;
 import software.amazon.awssdk.services.ivsrealtime.model.ParticipantToken;
 import software.amazon.awssdk.services.ivsrealtime.model.ParticipantTokenCapability;
 import software.amazon.awssdk.services.ivsrealtime.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.ivsrealtime.model.Stage;
+import software.amazon.awssdk.services.ivsrealtime.paginators.ListParticipantsIterable;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -91,4 +98,36 @@ class IvsStageClientTest {
 		assertThat(result.token()).isEqualTo("token-value");
 		assertThat(result.expirationTime()).isEqualTo(expiresAt);
 	}
+	@Test
+	void 현재_세션에서_송출했던_진행자만_연결된_것으로_본다() {
+		when(ivsRealTimeClient.getStage(any(GetStageRequest.class))).thenReturn(GetStageResponse.builder()
+				.stage(Stage.builder().activeSessionId("st-current").build()).build());
+		when(ivsRealTimeClient.listParticipantsPaginator(any(ListParticipantsRequest.class)))
+				.thenAnswer(call -> new ListParticipantsIterable(ivsRealTimeClient, call.getArgument(0)));
+		when(ivsRealTimeClient.listParticipants(any(ListParticipantsRequest.class))).thenReturn(
+				ListParticipantsResponse.builder().participants(
+						ParticipantSummary.builder().state(ParticipantState.DISCONNECTED).published(true).build(),
+						ParticipantSummary.builder().state(ParticipantState.CONNECTED).published(false).build()).build(),
+				ListParticipantsResponse.builder().participants(
+						ParticipantSummary.builder().state(ParticipantState.CONNECTED).published(true).build()).build());
+
+		assertThat(ivsStageClient.hasConnectedShowPublisher(STAGE_ARN, 7L)).isFalse();
+		assertThat(ivsStageClient.hasConnectedShowPublisher(STAGE_ARN, 7L)).isTrue();
+
+		verify(ivsRealTimeClient, times(2)).listParticipants(argThat((ListParticipantsRequest request) ->
+				STAGE_ARN.equals(request.stageArn()) && "st-current".equals(request.sessionId())
+						&& "member-7".equals(request.filterByUserId())));
+	}
+
+	@Test
+	void 활성_세션이나_스테이지가_없으면_참여자를_조회하지_않는다() {
+		when(ivsRealTimeClient.getStage(any(GetStageRequest.class)))
+				.thenReturn(GetStageResponse.builder().stage(Stage.builder().build()).build())
+				.thenThrow(ResourceNotFoundException.builder().message("not found").build());
+
+		assertThat(ivsStageClient.hasConnectedShowPublisher(STAGE_ARN, 7L)).isFalse();
+		assertThat(ivsStageClient.hasConnectedShowPublisher(STAGE_ARN, 7L)).isFalse();
+		verify(ivsRealTimeClient, never()).listParticipantsPaginator(any(ListParticipantsRequest.class));
+	}
+
 }

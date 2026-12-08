@@ -276,23 +276,57 @@ public class LiveShowService {
 	 * 삭제가 실패해도 라이브는 끝난 상태로 두고, stageArn을 남겨 정리 스케줄러가 다시 지우게 한다.
 	 */
 	public DetailResponse end(Long showId, Long memberId) {
-		EndResult result = writeTransaction().execute(status -> {
-			LiveShow show = lockAsHost(showId, memberId);
-			if (!show.isLive()) {
-				throw new LiveShowConflictException("진행 중인 라이브만 종료할 수 있습니다. 현재 상태: " + show.getStatus());
-			}
-			show.end(LocalDateTime.now());
-
-			List<LiveShowLot> lots = lotRepository.findByShowIdOrderByLotNo(showId);
-			List<LiveShowLot> waiting = lots.stream().filter(lot -> lot.getStatus() == LotStatus.WAITING).toList();
-			lotRepository.deleteAll(waiting);
-
-			List<LiveShowLot> remaining = lots.stream().filter(lot -> lot.getStatus() != LotStatus.WAITING).toList();
-			publishState(show, remaining);
-			return new EndResult(show.getStageArn(), toDetail(show, remaining));
-		});
+		EndResult result = writeTransaction().execute(status -> finishShow(lockAsHost(showId, memberId)));
 		deleteStageAndForget(showId, result.stageArn());
 		return result.detail();
+	}
+
+	private EndResult finishShow(LiveShow show) {
+		show.end(LocalDateTime.now());
+		List<LiveShowLot> lots = lotRepository.findByShowIdOrderByLotNo(show.getId());
+		List<LiveShowLot> waiting = lots.stream().filter(lot -> lot.getStatus() == LotStatus.WAITING).toList();
+		lotRepository.deleteAll(waiting);
+
+		List<LiveShowLot> remaining = lots.stream().filter(lot -> lot.getStatus() != LotStatus.WAITING).toList();
+		publishState(show, remaining);
+		return new EndResult(show.getStageArn(), toDetail(show, remaining));
+	}
+
+	public void checkPublisherPresence(Duration reconnectGrace, Duration maxObservationGap) {
+		for (LiveShow show : showRepository.findByStatusOrderByIdDesc(LiveShowStatus.LIVE)) {
+			try {
+				Instant checkedAt = Instant.now();
+				boolean connected = show.getStageArn() != null
+						&& ivsStageClient.hasConnectedShowPublisher(show.getStageArn(), show.getHostId());
+				recordPublisherPresence(show.getId(), connected, checkedAt, reconnectGrace, maxObservationGap);
+			} catch (RuntimeException e) {
+				log.warn("[LiveShow] 진행자 연결 확인 실패: liveShowId={}", show.getId(), e);
+			}
+		}
+	}
+
+	void recordPublisherPresence(Long showId, boolean connected, Instant checkedAt,
+			Duration reconnectGrace, Duration maxObservationGap) {
+		EndResult ended = writeTransaction().execute(status -> {
+			LiveShow show = showRepository.findByIdForUpdate(showId).orElse(null);
+			if (show == null) {
+				return null;
+			}
+			boolean wasReconnecting = show.isHostReconnecting();
+			if (!show.observePublisher(connected, checkedAt, maxObservationGap)) {
+				return null;
+			}
+			if (!connected && !checkedAt.isBefore(show.getPublisherMissingSince().plus(reconnectGrace))) {
+				return finishShow(show);
+			}
+			if (wasReconnecting != show.isHostReconnecting()) {
+				publishState(show, lotRepository.findByShowIdOrderByLotNo(showId));
+			}
+			return null;
+		});
+		if (ended != null) {
+			deleteStageAndForget(showId, ended.stageArn());
+		}
 	}
 
 	private record EndResult(String stageArn, DetailResponse detail) {
@@ -393,7 +427,8 @@ public class LiveShowService {
 				.toList();
 		String nickname = nicknames(List.of(show.getHostId())).get(show.getHostId());
 		return new DetailResponse(show.getId(), show.getHostId(), nickname, show.getTitle(), show.getDescription(),
-				show.getStatus(), show.getScheduledAt(), show.getStartedAt(), show.getEndedAt(), show.getCurrentLotId(),
+				show.getStatus(), show.isHostReconnecting(), show.getScheduledAt(), show.getStartedAt(), show.getEndedAt(),
+				show.getCurrentLotId(),
 				lotResponses);
 	}
 
@@ -412,7 +447,7 @@ public class LiveShowService {
 	private ShowStateResponse stateOf(LiveShow show, List<LiveShowLot> lots) {
 		LiveShowLot current = currentLot(show, lots);
 		LotResponse currentLot = current == null ? null : lookup(List.of(current)).toResponse(current);
-		return new ShowStateResponse(show.getId(), show.getStatus(), show.getCurrentLotId(), currentLot);
+		return new ShowStateResponse(show.getId(), show.getStatus(), show.isHostReconnecting(), show.getCurrentLotId(), currentLot);
 	}
 
 	/** 커밋된 뒤에 show-state SSE로 보낸다(LiveShowSseListener). */
