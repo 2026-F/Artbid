@@ -31,9 +31,12 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -60,6 +63,10 @@ public class BidService {
 
 	// 닉네임을 아직 정하지 않은 회원이 입찰했을 때 현황에 보이는 이름
 	static final String ANONYMOUS_NICKNAME = "익명 입찰자";
+
+	// 입찰 현황 이벤트(bid-activity)의 마지막 버전. nextActivityVersion() 참고.
+	// 초기값이 있는 final 필드라 @RequiredArgsConstructor 생성자에는 들어가지 않는다.
+	private final AtomicLong lastActivityVersion = new AtomicLong();
 
 	//입찰 취소
 	@Transactional
@@ -91,7 +98,10 @@ public class BidService {
 		broadcastAfterCommit(auctionId, result); // 기존 화면 호환용 이름 없는 이벤트. 유지한다.
 		publishLiveChanged(auction, now, AuctionLiveReason.BID_CANCELED, false);
 		// 입찰 현황에 "누가 취소했는지"를 알린다. 커밋 뒤에 보낸다.
-		broadcastActivityAfterCommit(latestBid.getId(), auctionId, bidderId, BidActivity.Type.CANCELED, latestBid.getPrice(), now);
+		// 버전은 경매 행 락(lockAuctionOrThrow)을 쥔 지금 매겨서, 같은 경매 안에서는 커밋 순서와 같아진다.
+		long version = nextActivityVersion();
+		broadcastActivityAfterCommit(latestBid.getId(), auctionId, bidderId, BidActivity.Type.CANCELED,
+				latestBid.getPrice(), now, version);
 		return result;
 	}
 
@@ -162,6 +172,10 @@ public class BidService {
 					throw new BidTemporarilyUnavailableException();
 				}
 
+				// 조건부 UPDATE가 경매 행 락을 잡았으니 지금 버전을 매긴다. 락은 커밋 때 풀리므로
+				// 같은 경매의 입찰·취소는 버전 순서와 커밋 순서가 같다.
+				long version = nextActivityVersion();
+
 				// 저장된 입찰의 ID를 입찰 현황 이벤트에 담는다(IDENTITY 전략이라 save 직후 ID가 채워진다)
 				Bid saved = bidRepository.save(new Bid(auctionId, bidderId, price, now));
 
@@ -169,7 +183,7 @@ public class BidService {
 				broadcastAfterCommit(auctionId, result);
 				publishLiveChanged(winningState(auctionId, price, decision), now, AuctionLiveReason.BID, decision.extended());
 				// 입찰 현황에 "누가 얼마에 입찰했는지"를 알린다. 닉네임 조회와 전송은 커밋 뒤에 한다.
-				broadcastActivityAfterCommit(saved.getId(), auctionId, bidderId, BidActivity.Type.BID, price, now);
+				broadcastActivityAfterCommit(saved.getId(), auctionId, bidderId, BidActivity.Type.BID, price, now, version);
 				return result;
 			});
 
@@ -290,11 +304,14 @@ public class BidService {
 	// 그 안에서 조회하면 다른 입찰이 그만큼 더 기다린다.
 	// 커밋 뒤(afterCommit)에도 같은 DB 연결로 읽기는 할 수 있다. 쓰기는 반영되지 않지만 여기서는 읽기만 한다.
 	// 현황은 부가 정보라 조회나 전송이 실패해도 입찰 결과(이미 커밋됨)에는 영향을 주지 않는다.
+	// 커밋 순서와 전송 순서는 다를 수 있다. 예: 입찰 A 커밋 직후 A의 닉네임 조회가 늦어지는 사이 A의 취소가
+	// 커밋·전송되면 구독자는 CANCELED를 BID보다 먼저 받는다. 그래서 순서는 보장하지 않고, 이벤트마다
+	// 커밋 순서를 담은 version을 실어 화면이 순서를 되돌릴 수 있게 한다(BidActivity 주석 참고).
 	private void broadcastActivityAfterCommit(Long bidId, Long auctionId, Long bidderId, BidActivity.Type type,
-											  Long price, LocalDateTime at) {
+											  Long price, LocalDateTime at, long version) {
 		Runnable send = () -> {
 			try {
-				BidActivity activity = new BidActivity(bidId, auctionId, type, price, nicknameOf(bidderId), at);
+				BidActivity activity = new BidActivity(bidId, auctionId, type, price, nicknameOf(bidderId), at, version);
 				sseRegistry.broadcastEvent(auctionId, AuctionLiveSseEvents.BID_ACTIVITY, activity);
 			} catch (RuntimeException e) {
 				log.warn("[입찰] auctionId={} 입찰 현황 전송 실패: {}", auctionId, e.getMessage());
@@ -310,6 +327,16 @@ public class BidService {
 		} else {
 			send.run(); // 트랜잭션 밖에서 호출되면(단위 테스트 등) 바로 보낸다
 		}
+	}
+
+	// 입찰 현황 이벤트의 버전. 반드시 경매 행 락을 쥔 상태에서 부른다.
+	// - 같은 경매의 입찰과 취소는 행 락으로 한 줄로 서므로, 락 안에서 매긴 버전 순서 = 커밋 순서다.
+	// - 시각(마이크로초)을 기준으로 하되, 같은 마이크로초에 겹치거나 서버 시계가 뒤로 가도
+	//   항상 직전 값보다 커지도록 max(직전 + 1, 현재 시각)으로 만든다.
+	// - 서버 한 대(JVM 하나) 안에서만 증가를 보장한다. 서버를 여러 대로 늘리면 DB 시퀀스 같은 공용 카운터로 바꿔야 한다.
+	private long nextActivityVersion() {
+		long nowMicros = ChronoUnit.MICROS.between(Instant.EPOCH, Instant.now());
+		return lastActivityVersion.updateAndGet(previous -> Math.max(previous + 1, nowMicros));
 	}
 
 	// 회원 한 명의 닉네임. 회원이 없거나 닉네임을 정하지 않았으면 "익명 입찰자"
