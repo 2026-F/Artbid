@@ -538,6 +538,7 @@ import static org.mockito.Mockito.lenient;
 		bidService.submitBid(AUCTION_ID, BIDDER_ID, 16_000L);
 
 		BidActivity activity = sentActivity();
+		assertThat(activity.bidId()).isEqualTo(SAVED_BID_ID); // 저장된 입찰의 ID
 		assertThat(activity.auctionId()).isEqualTo(AUCTION_ID);
 		assertThat(activity.type()).isEqualTo(BidActivity.Type.BID);
 		assertThat(activity.price()).isEqualTo(16_000L);
@@ -620,5 +621,55 @@ import static org.mockito.Mockito.lenient;
 
 		assertThat(history).extracting(BidService.BidResponse::nickname)
 				.containsExactly("그림좋아", BidService.ANONYMOUS_NICKNAME);
+	}
+
+	// ---------------------------------------------------------------------
+	// 입찰 ID(bidId)로 입찰 내역과 입찰 현황 이벤트를 합친다
+	// 화면은 SSE에 먼저 연결한 뒤 내역을 조회한다. 그 사이에 들어온 입찰은 이벤트와 내역 양쪽에 올 수 있다.
+	// ---------------------------------------------------------------------
+
+	@Test
+	void 내역_조회와_이벤트가_겹쳐도_같은_입찰은_같은_입찰ID라_화면이_중복을_걸러낼_수_있다() {
+		stubRedis(16_000L, win(16_000L));
+		when(auctionRepository.updateIfHigherPrice(AUCTION_ID, 16_000L, END_AT, AuctionStatus.ONGOING)).thenReturn(1);
+
+		// 1) SSE에 연결된 상태에서 입찰이 들어와 이벤트가 나간다
+		bidService.submitBid(AUCTION_ID, BIDDER_ID, 16_000L);
+		BidActivity event = sentActivity();
+		ArgumentCaptor<Bid> saved = ArgumentCaptor.forClass(Bid.class);
+		verify(bidRepository).save(saved.capture());
+
+		// 2) 이어서 화면이 내역을 조회하면, 방금 그 입찰이 내역에도 들어 있다
+		when(bidRepository.findHistory(AUCTION_ID)).thenReturn(List.of(saved.getValue()));
+		List<BidService.BidResponse> history = bidService.getBids(AUCTION_ID);
+
+		// 3) 같은 입찰은 같은 ID로 나오므로 bidId 하나로 중복을 판단할 수 있다
+		assertThat(event.bidId()).isNotNull();
+		assertThat(history).extracting(BidService.BidResponse::bidId).containsExactly(event.bidId());
+	}
+
+	@Test
+	void 취소_이벤트는_취소된_입찰의_ID를_담아_내역의_어느_입찰인지_알_수_있다() {
+		// 같은 회원이 같은 가격으로 취소 후 재입찰할 수 있어서, 닉네임과 가격만으로는 어느 입찰인지 알 수 없다
+		Auction auction = auctionWithCurrentPrice(15_000L);
+		Bid latestBid = new Bid(AUCTION_ID, BIDDER_ID, 15_000L, LocalDateTime.now());
+		ReflectionTestUtils.setField(latestBid, "id", 7L); // DB에 저장돼 있던 입찰
+
+		when(auctionRepository.findByIdForUpdate(AUCTION_ID)).thenReturn(Optional.of(auction));
+		when(bidRepository.findMyLatestBid(eq(AUCTION_ID), eq(BIDDER_ID), any(Limit.class)))
+				.thenReturn(Optional.of(latestBid));
+		when(bidRepository.findTopBid(eq(AUCTION_ID), any(Limit.class))).thenReturn(Optional.empty());
+
+		bidService.cancelBid(AUCTION_ID, BIDDER_ID);
+
+		BidActivity event = sentActivity();
+		assertThat(event.type()).isEqualTo(BidActivity.Type.CANCELED);
+		assertThat(event.bidId()).isEqualTo(7L);
+
+		// 내역 조회에서도 같은 ID의 입찰이 취소 상태로 나온다
+		when(bidRepository.findHistory(AUCTION_ID)).thenReturn(List.of(latestBid));
+		BidService.BidResponse row = bidService.getBids(AUCTION_ID).get(0);
+		assertThat(row.bidId()).isEqualTo(event.bidId());
+		assertThat(row.canceled()).isTrue();
 	}
 }
