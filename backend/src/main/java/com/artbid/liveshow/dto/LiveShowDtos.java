@@ -41,13 +41,14 @@ public final class LiveShowDtos {
 	}
 
 	/**
-	 * SSE show-state 이벤트. 구독 직후와 시작, 다음 작품 열기, 종료 때 보낸다.
+	 * SSE show-state 이벤트. 구독 직후와 방송, 진행자 연결, 작품 차례 상태가 바뀔 때 보낸다.
 	 * currentLot은 지금 진행 중이거나 마지막으로 진행한 작품이고, 아직 하나도 열지 않았으면 null이다.
 	 * 현재가와 남은 시간의 실시간 변화는 currentLot.auctionId의 경매 SSE로 받는다.
 	 */
 	public record ShowStateResponse(
 			Long showId,
 			LiveShowStatus status,
+			boolean hostReconnecting,
 			Long currentLotId,
 			LotResponse currentLot) {
 	}
@@ -60,6 +61,7 @@ public final class LiveShowDtos {
 			String title,
 			String description,
 			LiveShowStatus status,
+			boolean hostReconnecting,
 			LocalDateTime scheduledAt,
 			LocalDateTime startedAt,
 			LocalDateTime endedAt,

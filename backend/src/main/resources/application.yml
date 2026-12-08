@@ -80,6 +80,9 @@ app:
     rate-limit-window: 10s
   jwt:
     secret: ${JWT_SECRET:local-dev-only-please-change-this-secret-before-prod-32}
+  auth:
+    single-session:
+      enabled: true   # 중복 로그인 차단(나중 로그인 우선). 한 계정을 여러 가상 사용자가 쓰는 k6 부하 테스트에서만 false
   certificate:
     # 작품 보증서 HMAC 서명 키. 운영에서는 반드시 환경변수로 32바이트 이상 랜덤 값을 넣는다. 키가 바뀌면 기존 보증서 검증이 실패한다
     hmac-secret: ${CERTIFICATE_HMAC_SECRET:local-dev-only-change-this-certificate-hmac-secret}

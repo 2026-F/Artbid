@@ -13,7 +13,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 //회원 API 전용 예외 처리
 
 @Order(0)
-@RestControllerAdvice(assignableTypes = MemberController.class)
+// AuthController도 포함한다. 빠져 있으면 회원가입 입력값 오류(닉네임 20자 초과 등)가 GlobalExceptionHandler로 가서 500이 된다.
+// 여기서 처리하는 예외는 아래 3종뿐이라, 로그인 실패 같은 다른 예외는 기존처럼 GlobalExceptionHandler가 처리한다.
+@RestControllerAdvice(assignableTypes = {MemberController.class, AuthController.class})
 public class MemberExceptionHandler {
 
     public record ErrorResponse(String code, String message) {
