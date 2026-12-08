@@ -21,15 +21,20 @@ public class AuthService {
     private final JwtTokenProvider jwtTokenProvider;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
     private final SessionStore sessionStore;
+    // 닉네임을 비워 두고 가입하면 랜덤 닉네임을 만든다
+    private final RandomNicknameGenerator nicknameGenerator;
 
     @Transactional
-    public Member signUp(String email, String password,String name){
-
+    public Member signUp(String email, String password, String name, String nickname) {
         if (memberRepository.existsByEmail(email)) {
             throw new IllegalArgumentException("이미 가입된 이메일입니다: " + email);
         }
-
         Member member = Member.signUp(email, passwordEncoder.encode(password), name, MemberRole.BIDDER);
+        // 닉네임은 채팅과 입찰 현황에서 실명 대신 보인다.
+        // 비워 두면 랜덤으로 만들어, 가입 직후부터 따로 설정하지 않아도 채팅할 수 있게 한다.
+        // updateNickname이 앞뒤 공백을 지워서 저장한다.
+        boolean hasNickname = nickname != null && !nickname.isBlank();
+        member.updateNickname(hasNickname ? nickname : nicknameGenerator.generate());
         return memberRepository.save(member);
     }
 
