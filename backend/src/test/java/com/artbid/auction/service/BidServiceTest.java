@@ -76,6 +76,8 @@ import static org.mockito.Mockito.lenient;
 
 	private static final Long AUCTION_ID = 1L;
 	private static final Long BIDDER_ID = 10L;
+	// 이긴 입찰을 저장하면 DB가 붙여 주는 입찰 ID (테스트에서는 save 목이 대신 붙인다)
+	private static final Long SAVED_BID_ID = 100L;
 
 	@BeforeEach
 	void setUp() {
@@ -88,6 +90,14 @@ import static org.mockito.Mockito.lenient;
 		// getBids()는 이 경로를 안 타므로 lenient()로 strict-stub 검사 예외 처리.
 		Query mockQuery = mock(Query.class);
 		lenient().when(entityManager.createNativeQuery(anyString())).thenReturn(mockQuery);
+
+		// 실제 DB처럼 저장한 입찰에 ID를 붙여 돌려준다. 입찰 현황 이벤트가 이 ID를 담는다.
+		// 지는 입찰 테스트는 save를 부르지 않으므로 lenient()로 strict-stub 검사 예외 처리.
+		lenient().when(bidRepository.save(any(Bid.class))).thenAnswer(invocation -> {
+			Bid bid = invocation.getArgument(0);
+			ReflectionTestUtils.setField(bid, "id", SAVED_BID_ID);
+			return bid;
+		});
 	}
 
 	private Auction auctionWithCurrentPrice(Long currentPrice) {

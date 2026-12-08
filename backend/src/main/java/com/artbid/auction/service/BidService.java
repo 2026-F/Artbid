@@ -91,7 +91,7 @@ public class BidService {
 		broadcastAfterCommit(auctionId, result); // 기존 화면 호환용 이름 없는 이벤트. 유지한다.
 		publishLiveChanged(auction, now, AuctionLiveReason.BID_CANCELED, false);
 		// 입찰 현황에 "누가 취소했는지"를 알린다. 커밋 뒤에 보낸다.
-		broadcastActivityAfterCommit(auctionId, bidderId, BidActivity.Type.CANCELED, latestBid.getPrice(), now);
+		broadcastActivityAfterCommit(latestBid.getId(), auctionId, bidderId, BidActivity.Type.CANCELED, latestBid.getPrice(), now);
 		return result;
 	}
 
@@ -162,13 +162,14 @@ public class BidService {
 					throw new BidTemporarilyUnavailableException();
 				}
 
-				bidRepository.save(new Bid(auctionId, bidderId, price, now));
+				// 저장된 입찰의 ID를 입찰 현황 이벤트에 담는다(IDENTITY 전략이라 save 직후 ID가 채워진다)
+				Bid saved = bidRepository.save(new Bid(auctionId, bidderId, price, now));
 
 				BidResult result = new BidResult(price, decision.auctionEndAt(), decision.extended());
 				broadcastAfterCommit(auctionId, result);
 				publishLiveChanged(winningState(auctionId, price, decision), now, AuctionLiveReason.BID, decision.extended());
 				// 입찰 현황에 "누가 얼마에 입찰했는지"를 알린다. 닉네임 조회와 전송은 커밋 뒤에 한다.
-				broadcastActivityAfterCommit(auctionId, bidderId, BidActivity.Type.BID, price, now);
+				broadcastActivityAfterCommit(saved.getId(), auctionId, bidderId, BidActivity.Type.BID, price, now);
 				return result;
 			});
 
@@ -289,11 +290,11 @@ public class BidService {
 	// 그 안에서 조회하면 다른 입찰이 그만큼 더 기다린다.
 	// 커밋 뒤(afterCommit)에도 같은 DB 연결로 읽기는 할 수 있다. 쓰기는 반영되지 않지만 여기서는 읽기만 한다.
 	// 현황은 부가 정보라 조회나 전송이 실패해도 입찰 결과(이미 커밋됨)에는 영향을 주지 않는다.
-	private void broadcastActivityAfterCommit(Long auctionId, Long bidderId, BidActivity.Type type,
+	private void broadcastActivityAfterCommit(Long bidId, Long auctionId, Long bidderId, BidActivity.Type type,
 											  Long price, LocalDateTime at) {
 		Runnable send = () -> {
 			try {
-				BidActivity activity = new BidActivity(auctionId, type, price, nicknameOf(bidderId), at);
+				BidActivity activity = new BidActivity(bidId, auctionId, type, price, nicknameOf(bidderId), at);
 				sseRegistry.broadcastEvent(auctionId, AuctionLiveSseEvents.BID_ACTIVITY, activity);
 			} catch (RuntimeException e) {
 				log.warn("[입찰] auctionId={} 입찰 현황 전송 실패: {}", auctionId, e.getMessage());
