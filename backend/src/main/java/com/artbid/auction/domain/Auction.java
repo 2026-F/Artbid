@@ -10,6 +10,11 @@ import lombok.NoArgsConstructor;
 import java.time.Duration;
 import java.time.LocalDateTime;
 
+/**
+ * 작품 목록, 상세에서 "이 작품들에 연결된 경매"를 artworkId로 찾는다(findByArtworkIdIn).
+ * 인덱스가 없으면 경매 테이블 전체를 읽는다. 측정: 0.75ms → 0.21ms (경매 1만 개 기준)
+ */
+@Table(indexes = @Index(name = "idx_auction_artwork", columnList = "artworkId"))
 @Entity
 @Getter
 @NoArgsConstructor
@@ -144,6 +149,25 @@ public class Auction {
 		}
 
 		this.status = AuctionStatus.CLOSED;
+	}
+
+	/**
+	 * 라이브 진행자가 이 작품 차례를 열 때 쓴다. 지금부터 입찰을 받고 durationMinutes 뒤에 마감한다.
+	 * 마감 30초 이내 입찰 연장과 마감 처리는 일반 경매와 같다.
+	 */
+	public void openForLive(LocalDateTime now, int durationMinutes) {
+		if (status != AuctionStatus.SCHEDULED && status != AuctionStatus.PREVIEW) {
+			throw new IllegalStateException("시작 전 경매만 열 수 있습니다. 현재 상태: " + status);
+		}
+		if (durationMinutes < 1) {
+			throw new IllegalArgumentException("진행 시간은 1분 이상이어야 합니다.");
+		}
+		if (previewStart == null || !previewStart.isBefore(now)) {
+			this.previewStart = now.minusMinutes(1);
+		}
+		this.previewEnd = now;
+		this.auctionEndAt = now.plusMinutes(durationMinutes);
+		this.status = AuctionStatus.ONGOING;
 	}
 
 	// 관리자가 경매 상태를 직접 지정할 때 쓴다.

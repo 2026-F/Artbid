@@ -7,6 +7,9 @@ import software.amazon.awssdk.services.ivsrealtime.IvsRealTimeClient;
 import software.amazon.awssdk.services.ivsrealtime.model.CreateParticipantTokenRequest;
 import software.amazon.awssdk.services.ivsrealtime.model.CreateStageRequest;
 import software.amazon.awssdk.services.ivsrealtime.model.DeleteStageRequest;
+import software.amazon.awssdk.services.ivsrealtime.model.GetStageRequest;
+import software.amazon.awssdk.services.ivsrealtime.model.ListParticipantsRequest;
+import software.amazon.awssdk.services.ivsrealtime.model.ParticipantState;
 import software.amazon.awssdk.services.ivsrealtime.model.ParticipantToken;
 import software.amazon.awssdk.services.ivsrealtime.model.ParticipantTokenCapability;
 import software.amazon.awssdk.services.ivsrealtime.model.ResourceNotFoundException;
@@ -59,6 +62,47 @@ public class IvsStageClient {
     /** 스테이지 이름은 영문·숫자·-·_ 만 허용되고 128자 이하여야 한다. */
     static String stageName(Long auctionId) {
         return "artbid-auction-" + auctionId;
+    }
+
+    /** 여러 작품을 이어서 진행하는 라이브 편성 하나당 스테이지를 하나 만든다. */
+    public String createShowStage(Long showId) {
+        Stage stage = ivsRealTimeClient.createStage(CreateStageRequest.builder()
+                        .name(showStageName(showId))
+                        .tags(Map.of("service", "artbid", "liveShowId", String.valueOf(showId)))
+                        .build())
+                .stage();
+
+        log.info("[IVS] 스테이지 생성 완료: liveShowId={}, stageArn={}", showId, stage.arn());
+        return stage.arn();
+    }
+
+    /** 시청자가 남아 있어도 실제 송출했던 진행자의 연결만 확인한다. */
+    public boolean hasConnectedShowPublisher(String stageArn, Long hostId) {
+        Duration timeout = Duration.ofSeconds(4);
+        Stage stage;
+        try {
+            stage = ivsRealTimeClient.getStage(GetStageRequest.builder().arn(stageArn)
+                    .overrideConfiguration(config -> config.apiCallTimeout(timeout)).build()).stage();
+        } catch (ResourceNotFoundException e) {
+            return false;
+        }
+        if (stage.activeSessionId() == null || stage.activeSessionId().isBlank()) {
+            return false;
+        }
+        return ivsRealTimeClient.listParticipantsPaginator(ListParticipantsRequest.builder()
+                        .stageArn(stageArn)
+                        .sessionId(stage.activeSessionId())
+                        .filterByUserId("member-" + hostId)
+                        .overrideConfiguration(config -> config.apiCallTimeout(timeout))
+                        .build())
+                .stream()
+                .flatMap(page -> page.participants().stream())
+                .anyMatch(participant -> participant.state() == ParticipantState.CONNECTED
+                        && Boolean.TRUE.equals(participant.published()));
+    }
+
+    static String showStageName(Long showId) {
+        return "artbid-show-" + showId;
     }
 
     /**

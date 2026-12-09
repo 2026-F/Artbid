@@ -26,6 +26,7 @@ public class BidExceptionHandler {
 		return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new ErrorResponse("AUTH_REQUIRED", e.getMessage()));
 	}
 
+
 	// 회원별 입찰 횟수 제한 초과. Retry-After(초)로 언제 다시 보내면 되는지 알려준다.
 	// nginx의 IP 기준 429(TOO_MANY_REQUESTS)와 구분되게 코드를 따로 쓴다.
 	@ExceptionHandler(BidRateLimitExceededException.class)
@@ -37,8 +38,9 @@ public class BidExceptionHandler {
 	}
 
 	// @Valid 검증 실패(price 누락 등), JSON 파싱 실패, 경로/파라미터 타입 불일치를 전부 400으로 묶어서 처리.
+
 	@ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class,
-			MethodArgumentTypeMismatchException.class})
+			MethodArgumentTypeMismatchException.class, BidController.MyBidPageOffsetExceededException.class})
 	public ResponseEntity<ErrorResponse> invalid(Exception e) {
 		return ResponseEntity.badRequest().body(new ErrorResponse("VALIDATION_ERROR", "요청 형식을 확인해주세요."));
 	}

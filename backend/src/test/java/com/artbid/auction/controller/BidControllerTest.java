@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -183,8 +184,8 @@ class BidControllerTest {
 	void 입찰_내역_조회시_취소여부를_포함한_목록을_반환한다() throws Exception {
 		LocalDateTime now = LocalDateTime.now();
 		List<BidService.BidResponse> history = List.of(
-				new BidService.BidResponse(2L, 10L, 15_000L, now, false, null),
-				new BidService.BidResponse(1L, 20L, 12_000L, now.minusMinutes(1), true, now)
+				new BidService.BidResponse(2L, 10L, 15_000L, now, false, null, "그림좋아"),
+				new BidService.BidResponse(1L, 20L, 12_000L, now.minusMinutes(1), true, now, "익명 입찰자")
 		);
 		when(bidService.getBids(anyLong())).thenReturn(history);
 
@@ -193,7 +194,38 @@ class BidControllerTest {
 				.andExpect(jsonPath("$[0].bidId").value(2))
 				.andExpect(jsonPath("$[0].canceled").value(false))
 				.andExpect(jsonPath("$[1].bidId").value(1))
-				.andExpect(jsonPath("$[1].canceled").value(true));
+				.andExpect(jsonPath("$[1].canceled").value(true))
+				// 입찰 현황 화면이 실명 대신 쓰는 닉네임
+				.andExpect(jsonPath("$[0].nickname").value("그림좋아"))
+				.andExpect(jsonPath("$[1].nickname").value("익명 입찰자"));
+	}
+
+	@Test
+	void 내_입찰_조회에서_JPA_최대_조회_위치를_넘으면_400을_반환한다() throws Exception {
+		int page = Integer.MAX_VALUE / 2 + 1;
+
+		mockMvc.perform(get("/api/bids/me")
+						.principal(LOGGED_IN_AS_10)
+						.param("page", Integer.toString(page))
+						.param("size", "2"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+		verifyNoInteractions(bidService);
+	}
+
+	@Test
+	void 내_입찰_조회에서_JPA_최대_조회_위치까지는_빈_페이지와_전체_건수를_반환한다() throws Exception {
+		int page = Integer.MAX_VALUE;
+		when(bidService.getMyBids(10L, PageRequest.of(page, 1)))
+				.thenReturn(new BidService.MyBidPage(List.of(), page, 1, 2, 2));
+
+		mockMvc.perform(get("/api/bids/me")
+						.principal(LOGGED_IN_AS_10)
+						.param("page", Integer.toString(page))
+						.param("size", "1"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content").isEmpty())
+				.andExpect(jsonPath("$.totalElements").value(2));
 	}
 
 	@Test
