@@ -50,8 +50,8 @@ jobs:
             
              BEFORE=$(docker image inspect ghcr.io/2026-f/artbid-backend:latest --format='{{.Id}}' 2>/dev/null || echo "none")
             
-             docker compose pull backend
-             docker compose up -d --force-recreate backend
+             docker compose -f docker-compose.yml -f docker-compose.prod.yml pull backend
+             docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate backend
             
              AFTER=$(docker image inspect ghcr.io/2026-f/artbid-backend:latest --format='{{.Id}}' 2>/dev/null)
             
