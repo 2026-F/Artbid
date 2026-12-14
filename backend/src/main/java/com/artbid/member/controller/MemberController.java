@@ -19,8 +19,8 @@ public class MemberController {
 	private final MemberService memberService;
 
 	@GetMapping("/{id}")
-	public MemberResponse getMember(@PathVariable Long id) {
-		return MemberResponse.from(memberService.getMember(id));
+	public MemberResponse getMember(@PathVariable Long id, Principal principal) {
+		return MemberResponse.from(memberService.getMember(id, memberId(principal)));
 	}
 
 	// 본인 정보 수정(이름만). 로그인 토큰의 memberId == path의 id 여야 통과됨.

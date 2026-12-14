@@ -14,15 +14,15 @@ public class MemberService {
 
 	private final MemberRepository memberRepository;
 
-	public Member getMember(Long id) {
+	public Member getMember(Long id, Long requesterId) {
+		requireSelf(id, requesterId);
 		return memberRepository.findById(id)
 				.orElseThrow(() -> new IllegalArgumentException("회원을 찾을 수 없습니다: " + id));
 	}
 
 	@Transactional
 	public Member updateMember(Long id, Long requesterId, MemberUpdateRequest request) {
-		requireSelf(id, requesterId);
-		Member member = getMember(id);
+		Member member = getMember(id, requesterId);
 		member.updateName(request.name());
 		member.updateNickname(request.nickname());
 		return member;
