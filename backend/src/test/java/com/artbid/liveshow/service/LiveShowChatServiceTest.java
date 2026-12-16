@@ -104,6 +104,7 @@ class LiveShowChatServiceTest {
 		assertThat(response.showId()).isEqualTo(SHOW_ID);
 		assertThat(response.auctionId()).isEqualTo(1001L);
 		assertThat(response.content()).isEqualTo("안녕하세요");
+		assertThat(response.senderName()).isEqualTo("그림좋아");
 		assertThat(response.host()).isFalse();
 		verify(sseRegistry).broadcastEvent(SHOW_ID, LiveShowSseEvents.CHAT, response);
 	}
@@ -161,6 +162,7 @@ class LiveShowChatServiceTest {
 		List<ChatMessageResponse> messages = service.getMessages(SHOW_ID, null, null);
 
 		assertThat(messages).extracting(ChatMessageResponse::content).containsExactly("하나", "둘");
+		assertThat(messages).extracting(ChatMessageResponse::senderName).containsExactly("그림좋아", "그림좋아");
 	}
 
 	@Test
