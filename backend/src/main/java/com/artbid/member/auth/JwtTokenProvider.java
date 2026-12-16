@@ -5,7 +5,9 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
@@ -29,12 +31,30 @@ public class JwtTokenProvider {
     // 최대 2.7초), 이것이 입찰 API p95가 1초 안팎으로 튀던 꼬리 지연의 원인이었다.
     private final JwtParser parser;
 
-    public JwtTokenProvider(
-            @Value("${app.jwt.secret}") String secret,
+    @Autowired
+    JwtTokenProvider(
+            Environment environment,
             @Value("${app.jwt.validity-ms:3600000}") long validityMs) {
+        this(resolveSecret(environment), validityMs);
+    }
+
+    public JwtTokenProvider(String secret, long validityMs) {
         this.key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.validityMs = validityMs;
         this.parser = Jwts.parser().verifyWith(key).build();
+    }
+
+    private static String resolveSecret(Environment environment) {
+        if (!environment.matchesProfiles("prod")) {
+            return environment.getRequiredProperty("app.jwt.secret");
+        }
+
+        String secret = environment.getProperty("JWT_SECRET");
+        String developmentSecret = environment.getRequiredProperty("app.jwt.development-secret");
+        if (secret == null || secret.isBlank() || secret.strip().equals(developmentSecret)) {
+            throw new IllegalStateException("운영 JWT_SECRET에 개발용 기본값과 다른 서명 키를 설정해야 합니다.");
+        }
+        return secret;
     }
 
     /**

@@ -79,7 +79,8 @@ app:
     rate-limit: 5          # 회원 한 명이 경매 하나에서 rate-limit-window 동안 보낼 수 있는 채팅 수
     rate-limit-window: 10s
   jwt:
-    secret: ${JWT_SECRET:local-dev-only-please-change-this-secret-before-prod-32}
+    development-secret: local-dev-only-please-change-this-secret-before-prod-32
+    secret: ${JWT_SECRET:${app.jwt.development-secret}}
   auth:
     single-session:
       enabled: true   # 중복 로그인 차단(나중 로그인 우선). 한 계정을 여러 가상 사용자가 쓰는 k6 부하 테스트에서만 false
