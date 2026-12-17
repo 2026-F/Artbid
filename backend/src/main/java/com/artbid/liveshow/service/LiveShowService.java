@@ -44,6 +44,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -154,7 +155,8 @@ public class LiveShowService {
 	/** 상태별 라이브 목록. 최근에 만든 라이브가 먼저 온다. */
 	@Transactional(readOnly = true)
 	public List<SummaryResponse> list(LiveShowStatus status) {
-		List<LiveShow> shows = showRepository.findByStatusOrderByIdDesc(status == null ? LiveShowStatus.LIVE : status);
+		List<LiveShow> shows = showRepository.findByStatusAndCanceledAtIsNullOrderByIdDesc(
+				status == null ? LiveShowStatus.LIVE : status);
 		if (shows.isEmpty()) {
 			return List.of();
 		}
@@ -279,6 +281,34 @@ public class LiveShowService {
 		EndResult result = writeTransaction().execute(status -> finishShow(lockAsHost(showId, memberId)));
 		deleteStageAndForget(showId, result.stageArn());
 		return result.detail();
+	}
+
+	/**
+	 * 진행자가 시작 전 라이브를 취소한다. 스테이지를 만들지 않았고 작품도 열지 않았으므로 IVS와 경매는 건드리지 않는다.
+	 * 편성한 작품은 모두 지워 같은 경매를 새 라이브에 다시 넣을 수 있게 한다.
+	 * start()와 같은 라이브 행 잠금 안에서 상태를 확인하므로, 시작과 취소가 동시에 와도 하나만 반영된다.
+	 * 시작이 이기면 취소는 409이고, 취소가 이기면 시작은 잠금 후 재확인에서 409가 되어 만든 스테이지를 지운다.
+	 * 이미 취소한 라이브에 다시 보내면(재시도) 상태를 바꾸지 않고 현재 결과를 돌려준다.
+	 */
+	@Transactional
+	public DetailResponse cancel(Long showId, Long memberId) {
+		LiveShow show = lockAsHost(showId, memberId);
+		if (show.isCanceled()) {
+			return toDetail(show, List.of());
+		}
+		if (show.isLive()) {
+			throw new LiveShowConflictException("방송 중인 라이브는 취소할 수 없습니다. 방송 종료를 이용해 주세요.");
+		}
+		// PostgreSQL timestamp는 마이크로초까지 저장한다. 첫 응답과 재시도, 새로고침 응답의 취소 시각을 같게 맞춘다.
+		show.cancel(LocalDateTime.now().truncatedTo(ChronoUnit.MICROS));
+		List<LiveShowLot> lots = lotRepository.findByShowIdOrderByLotNo(showId);
+		if (lots.stream().anyMatch(lot -> lot.getStatus() != LotStatus.WAITING)) {
+			// 작품은 LIVE에서만 열 수 있어 생기지 않는 경우다. 생기면 입찰 기록을 지우지 않도록 취소를 되돌린다.
+			throw new IllegalStateException("시작 전 라이브에 열린 작품이 있습니다: liveShowId=" + showId);
+		}
+		lotRepository.deleteAll(lots);
+		publishState(show, List.of());
+		return toDetail(show, List.of());
 	}
 
 	private EndResult finishShow(LiveShow show) {
@@ -407,6 +437,9 @@ public class LiveShowService {
 	}
 
 	private void requireScheduled(LiveShow show) {
+		if (show.isCanceled()) {
+			throw new LiveShowConflictException("취소한 라이브는 시작할 수 없습니다.");
+		}
 		if (show.getStatus() != LiveShowStatus.SCHEDULED) {
 			throw new LiveShowConflictException("시작 전 라이브만 시작할 수 있습니다. 현재 상태: " + show.getStatus());
 		}
@@ -428,7 +461,7 @@ public class LiveShowService {
 		String nickname = nicknames(List.of(show.getHostId())).get(show.getHostId());
 		return new DetailResponse(show.getId(), show.getHostId(), nickname, show.getTitle(), show.getDescription(),
 				show.getStatus(), show.isHostReconnecting(), show.getScheduledAt(), show.getStartedAt(), show.getEndedAt(),
-				show.getCurrentLotId(),
+				show.getCanceledAt(), show.getCurrentLotId(),
 				lotResponses);
 	}
 
@@ -447,7 +480,8 @@ public class LiveShowService {
 	private ShowStateResponse stateOf(LiveShow show, List<LiveShowLot> lots) {
 		LiveShowLot current = currentLot(show, lots);
 		LotResponse currentLot = current == null ? null : lookup(List.of(current)).toResponse(current);
-		return new ShowStateResponse(show.getId(), show.getStatus(), show.isHostReconnecting(), show.getCurrentLotId(), currentLot);
+		return new ShowStateResponse(show.getId(), show.getStatus(), show.isHostReconnecting(), show.getCurrentLotId(),
+				currentLot, show.isCanceled());
 	}
 
 	/** 커밋된 뒤에 show-state SSE로 보낸다(LiveShowSseListener). */

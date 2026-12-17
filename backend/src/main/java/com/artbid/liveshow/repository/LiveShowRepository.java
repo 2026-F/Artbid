@@ -39,6 +39,9 @@ public interface LiveShowRepository extends JpaRepository<LiveShow, Long> {
 
 	List<LiveShow> findByStatusOrderByIdDesc(LiveShowStatus status);
 
+	/** 목록용. 시작 전에 취소한 라이브는 방송한 적이 없어 목록에서 뺀다. */
+	List<LiveShow> findByStatusAndCanceledAtIsNullOrderByIdDesc(LiveShowStatus status);
+
 	/** 정리할 스테이지가 남은 라이브. 한 주기에 너무 많이 AWS를 부르지 않게 50개씩 본다. */
 	List<LiveShow> findTop50ByStatusAndStageArnIsNotNullOrderByIdAsc(LiveShowStatus status);
 
