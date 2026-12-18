@@ -24,7 +24,7 @@ import java.util.List;
 
 /**
  * 여러 작품을 차례로 진행하는 라이브 편성 API.
- * 조회는 누구나, 편성은 위탁자, 시작/다음 작품/종료는 그 라이브의 진행자만 할 수 있다.
+ * 조회는 누구나, 편성은 위탁자, 시작/다음 작품/종료/취소는 그 라이브의 진행자만 할 수 있다.
  */
 @RestController
 @RequestMapping("/api/live-shows")
@@ -67,6 +67,12 @@ public class LiveShowController {
 	@PostMapping("/{showId}/end")
 	public DetailResponse end(@PathVariable Long showId, Principal principal) {
 		return liveShowService.end(showId, requireMemberId(principal));
+	}
+
+	/** 시작 전 라이브 취소. 방송 중 라이브는 /end를 쓴다. 이미 취소한 라이브에 다시 보내면 같은 결과를 돌려준다. */
+	@PostMapping("/{showId}/cancel")
+	public DetailResponse cancel(@PathVariable Long showId, Principal principal) {
+		return liveShowService.cancel(showId, requireMemberId(principal));
 	}
 
 	/** 스테이지 참여 토큰. 로그인은 선택이다. 진행자는 송출 토큰, 그 외(비로그인 포함)는 시청 토큰을 받는다. */

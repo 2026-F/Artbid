@@ -400,9 +400,9 @@ class LiveShowServiceTest {
 		assertThat(show.isLive()).isTrue();
 		assertThat(show.isHostReconnecting()).isFalse();
 		verify(eventPublisher).publishEvent(new LiveShowStateChangedEvent(
-				new ShowStateResponse(SHOW_ID, LiveShowStatus.LIVE, true, null, null)));
+				new ShowStateResponse(SHOW_ID, LiveShowStatus.LIVE, true, null, null, false)));
 		verify(eventPublisher).publishEvent(new LiveShowStateChangedEvent(
-				new ShowStateResponse(SHOW_ID, LiveShowStatus.LIVE, false, null, null)));
+				new ShowStateResponse(SHOW_ID, LiveShowStatus.LIVE, false, null, null, false)));
 		verifyNoInteractions(ivsStageClient);
 	}
 
@@ -514,6 +514,117 @@ class LiveShowServiceTest {
 
 		assertThatThrownBy(() -> service.start(SHOW_ID, HOST_ID)).isInstanceOf(LiveShowConflictException.class);
 		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.ENDED);
+	}
+
+	// ---- 시작 전 취소 (#193) ----
+
+	@Test
+	void 진행자가_시작_전_라이브를_취소하면_편성을_모두_빼고_스테이지와_경매는_건드리지_않는다() {
+		LiveShow show = liveShow(LiveShowStatus.SCHEDULED);
+		auction(1L, HOST_ID);
+		auction(2L, HOST_ID);
+		List<LiveShowLot> lots = lots(1L, 2L);
+
+		DetailResponse response = service.cancel(SHOW_ID, HOST_ID);
+
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.ENDED);
+		assertThat(show.isCanceled()).isTrue();
+		assertThat(response.status()).isEqualTo(LiveShowStatus.ENDED);
+		assertThat(response.canceledAt()).isNotNull();
+		assertThat(response.startedAt()).isNull();
+		assertThat(response.lots()).isEmpty();
+		verify(lotRepository).deleteAll(lots);
+		verifyNoInteractions(ivsStageClient);
+		assertThat(auctions.get(1L).getStatus()).isEqualTo(AuctionStatus.PREVIEW);
+		assertThat(auctions.get(2L).getStatus()).isEqualTo(AuctionStatus.PREVIEW);
+		verify(eventPublisher).publishEvent(new LiveShowStateChangedEvent(
+				new ShowStateResponse(SHOW_ID, LiveShowStatus.ENDED, false, null, null, true)));
+	}
+
+	@Test
+	void 진행자가_아니면_취소할_수_없다() {
+		LiveShow show = liveShow(LiveShowStatus.SCHEDULED);
+		lots(1L);
+
+		assertThatThrownBy(() -> service.cancel(SHOW_ID, OTHER_ID)).isInstanceOf(LiveShowAccessDeniedException.class);
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.SCHEDULED);
+		verify(lotRepository, never()).deleteAll(anyList());
+	}
+
+	@Test
+	void 방송_중인_라이브는_취소하지_않고_종료를_안내한다() {
+		LiveShow show = liveShow(LiveShowStatus.LIVE);
+		lots(1L);
+
+		assertThatThrownBy(() -> service.cancel(SHOW_ID, HOST_ID))
+				.isInstanceOf(LiveShowConflictException.class)
+				.hasMessageContaining("방송 종료");
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.LIVE);
+		verify(lotRepository, never()).deleteAll(anyList());
+	}
+
+	@Test
+	void 방송을_마친_라이브는_취소할_수_없다() {
+		LiveShow show = liveShow(LiveShowStatus.LIVE);
+		lots();
+		service.end(SHOW_ID, HOST_ID);
+		clearInvocations(lotRepository);
+
+		assertThatThrownBy(() -> service.cancel(SHOW_ID, HOST_ID)).isInstanceOf(LiveShowConflictException.class);
+		assertThat(show.isCanceled()).isFalse();
+		verify(lotRepository, never()).deleteAll(anyList());
+	}
+
+	@Test
+	void 취소를_다시_보내면_상태를_바꾸지_않고_같은_결과를_돌려준다() {
+		LiveShow show = liveShow(LiveShowStatus.SCHEDULED);
+		lots(1L);
+		DetailResponse first = service.cancel(SHOW_ID, HOST_ID);
+		clearInvocations(lotRepository, eventPublisher);
+
+		DetailResponse second = service.cancel(SHOW_ID, HOST_ID);
+
+		assertThat(second.status()).isEqualTo(LiveShowStatus.ENDED);
+		assertThat(second.canceledAt()).isEqualTo(first.canceledAt());
+		assertThat(show.getCanceledAt()).isEqualTo(first.canceledAt());
+		verify(lotRepository, never()).deleteAll(anyList());
+		verifyNoInteractions(eventPublisher);
+	}
+
+	@Test
+	void 취소한_라이브는_시작할_수_없다() {
+		liveShow(LiveShowStatus.SCHEDULED);
+		lots();
+		service.cancel(SHOW_ID, HOST_ID);
+
+		assertThatThrownBy(() -> service.start(SHOW_ID, HOST_ID)).isInstanceOf(LiveShowConflictException.class);
+		verifyNoInteractions(ivsStageClient);
+	}
+
+	@Test
+	void 스테이지를_만드는_사이_취소되면_시작을_거절하고_만든_스테이지를_지운다() {
+		LiveShow show = liveShow(LiveShowStatus.SCHEDULED);
+		lots();
+		when(ivsStageClient.createShowStage(SHOW_ID)).thenAnswer(invocation -> {
+			show.cancel(LocalDateTime.now());
+			return "arn:stage";
+		});
+
+		assertThatThrownBy(() -> service.start(SHOW_ID, HOST_ID)).isInstanceOf(LiveShowConflictException.class);
+
+		assertThat(show.getStatus()).isEqualTo(LiveShowStatus.ENDED);
+		assertThat(show.isCanceled()).isTrue();
+		assertThat(show.getStageArn()).isNull();
+		verify(ivsStageClient).deleteStageIfExists("arn:stage");
+	}
+
+	@Test
+	void 목록은_취소한_라이브를_빼고_조회한다() {
+		when(showRepository.findByStatusAndCanceledAtIsNullOrderByIdDesc(LiveShowStatus.ENDED)).thenReturn(List.of());
+
+		assertThat(service.list(LiveShowStatus.ENDED)).isEmpty();
+		verify(showRepository).findByStatusAndCanceledAtIsNullOrderByIdDesc(LiveShowStatus.ENDED);
+		verify(showRepository, never()).findByStatusOrderByIdDesc(any());
 	}
 
 	// ---- IVS 호출과 트랜잭션 ----

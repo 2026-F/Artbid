@@ -50,7 +50,9 @@ public final class LiveShowDtos {
 			LiveShowStatus status,
 			boolean hostReconnecting,
 			Long currentLotId,
-			LotResponse currentLot) {
+			LotResponse currentLot,
+			/** 시작 전에 취소한 라이브면 true. status는 ENDED다. */
+			boolean canceled) {
 	}
 
 	/** GET /api/live-shows/{id}. 작품별 탭에 쓰는 전체 차례 목록을 담는다. */
@@ -65,6 +67,8 @@ public final class LiveShowDtos {
 			LocalDateTime scheduledAt,
 			LocalDateTime startedAt,
 			LocalDateTime endedAt,
+			/** 시작 전에 취소했으면 취소 시각. status는 ENDED다. */
+			LocalDateTime canceledAt,
 			Long currentLotId,
 			List<LotResponse> lots) {
 	}

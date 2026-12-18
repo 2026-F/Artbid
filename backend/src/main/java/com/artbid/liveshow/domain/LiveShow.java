@@ -55,6 +55,12 @@ public class LiveShow {
 	private LocalDateTime startedAt;
 	private LocalDateTime endedAt;
 
+	/**
+	 * 시작 전에 진행자가 취소한 시각. 취소한 라이브는 ENDED이고 이 값이 있다.
+	 * 기존 DB의 status 컬럼에 Hibernate가 만든 CHECK 제약이 있어 새 상태값(CANCELED) 대신 이 컬럼으로 구분한다.
+	 */
+	private LocalDateTime canceledAt;
+
 	private Instant publisherObservedAt;
 	private Instant publisherMissingSince;
 
@@ -127,6 +133,20 @@ public class LiveShow {
 		}
 		this.status = LiveShowStatus.ENDED;
 		this.endedAt = now;
+	}
+
+	/** 시작 전 라이브를 취소한다. 방송과 입찰을 시작하지 않았으므로 끝난 상태로 바로 바꾼다. */
+	public void cancel(LocalDateTime now) {
+		if (status != LiveShowStatus.SCHEDULED) {
+			throw new LiveShowConflictException("시작 전 라이브만 취소할 수 있습니다. 현재 상태: " + status);
+		}
+		this.status = LiveShowStatus.ENDED;
+		this.canceledAt = now;
+		this.endedAt = now;
+	}
+
+	public boolean isCanceled() {
+		return canceledAt != null;
 	}
 
 	public void moveTo(Long lotId) {
