@@ -4,7 +4,9 @@ import com.artbid.chat.dto.ChatMessageResponse;
 import com.artbid.chat.exception.ChatRateLimitExceededException;
 import com.artbid.common.exception.GlobalExceptionHandler;
 import com.artbid.liveshow.domain.LiveShowStatus;
+import com.artbid.liveshow.dto.LiveShowDtos.DetailResponse;
 import com.artbid.liveshow.dto.LiveShowDtos.ShowStateResponse;
+import com.artbid.liveshow.exception.LiveShowAccessDeniedException;
 import com.artbid.liveshow.exception.LiveShowConflictException;
 import com.artbid.liveshow.exception.LiveShowNotFoundException;
 import com.artbid.liveshow.realtime.LiveShowSseRegistry;
@@ -56,6 +58,39 @@ class LiveShowControllerTest {
 	private ChatMessageResponse message() {
 		return new ChatMessageResponse(9L, 1001L, 200L, "그림좋아", false, "안녕하세요",
 				LocalDateTime.of(2026, 11, 28, 20, 0), 1L);
+	}
+
+	// ---- 시작 전 취소 ----
+
+	@Test
+	void 진행자는_시작_전_라이브를_취소한다() throws Exception {
+		LocalDateTime canceledAt = LocalDateTime.of(2026, 12, 18, 10, 0);
+		when(liveShowService.cancel(1L, 200L)).thenReturn(new DetailResponse(1L, 200L, "그림좋아", "특별전", null,
+				LiveShowStatus.ENDED, false, null, null, canceledAt, canceledAt, null, List.of()));
+
+		mvc.perform(post("/api/live-shows/1/cancel").principal(VIEWER))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("ENDED"))
+				.andExpect(jsonPath("$.canceledAt").exists())
+				.andExpect(jsonPath("$.lots").isEmpty());
+	}
+
+	@Test
+	void 비로그인_취소는_401_타인은_403_방송_중이면_409() throws Exception {
+		mvc.perform(post("/api/live-shows/1/cancel"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.code").value("LIVE_SHOW_AUTH_REQUIRED"));
+		verifyNoInteractions(liveShowService);
+
+		when(liveShowService.cancel(1L, 200L)).thenThrow(new LiveShowAccessDeniedException("진행자 아님"));
+		mvc.perform(post("/api/live-shows/1/cancel").principal(VIEWER))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.code").value("LIVE_SHOW_FORBIDDEN"));
+
+		when(liveShowService.cancel(2L, 200L)).thenThrow(new LiveShowConflictException("방송 중"));
+		mvc.perform(post("/api/live-shows/2/cancel").principal(VIEWER))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.code").value("LIVE_SHOW_CONFLICT"));
 	}
 
 	// ---- 토큰 ----
@@ -158,7 +193,7 @@ class LiveShowControllerTest {
 
 	@Test
 	void 구독하면_현재_상태를_바로_한_번_보낸다() throws Exception {
-		when(liveShowService.getState(1L)).thenReturn(new ShowStateResponse(1L, LiveShowStatus.LIVE, false, 11L, null));
+		when(liveShowService.getState(1L)).thenReturn(new ShowStateResponse(1L, LiveShowStatus.LIVE, false, 11L, null, false));
 
 		String body = mvc.perform(get("/ws/live-shows/1"))
 				.andExpect(request().asyncStarted())
