@@ -2,6 +2,7 @@ package com.artbid.artwork.repository;
 
 import com.artbid.artwork.domain.ArtworkCategory;
 import com.artbid.artwork.domain.ArtworkStatus;
+import com.artbid.auction.domain.AuctionStatus;
 
 import java.util.Set;
 
@@ -12,7 +13,8 @@ import java.util.Set;
  * @param statuses 포함할 상태 목록
  * @param minPrice 시작가 하한 (이상)
  * @param maxPrice 시작가 상한 (이하)
+ * @param auctionStatuses 작품에 연결된 최신 경매의 상태 목록
  */
 public record ArtworkSearchCondition(String keyword, Long artistId, ArtworkCategory category,
-		Set<ArtworkStatus> statuses, Long minPrice, Long maxPrice) {
+		Set<ArtworkStatus> statuses, Long minPrice, Long maxPrice, Set<AuctionStatus> auctionStatuses) {
 }

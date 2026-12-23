@@ -1,13 +1,27 @@
 package com.artbid.artwork.dto;
 
 import com.artbid.artwork.domain.Artwork;
+import com.artbid.auction.domain.AuctionStatus;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.data.domain.Page;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public record ArtworkPageResponse(List<ArtworkSummaryResponse> content, int page, int size, long totalElements,
-								  int totalPages) {
+								  int totalPages,
+								  @JsonInclude(JsonInclude.Include.NON_NULL) Set<AuctionStatus> auctionStatuses) {
+
+	public ArtworkPageResponse(List<ArtworkSummaryResponse> content, int page, int size, long totalElements,
+							   int totalPages) {
+		this(content, page, size, totalElements, totalPages, null);
+	}
+
+	/** 필터가 실제로 적용됐음을 프론트에서 확인할 수 있게 한다. */
+	public ArtworkPageResponse withAuctionStatuses(Set<AuctionStatus> statuses) {
+		return new ArtworkPageResponse(content, page, size, totalElements, totalPages, Set.copyOf(statuses));
+	}
 
 	public static ArtworkPageResponse of(Page<Artwork> page, Map<Long, String> artistNames,
 										 Map<Long, Long> auctionIds, Map<Long, java.util.List<com.artbid.media.domain.ArtworkMedia>> media) {

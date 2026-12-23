@@ -2,6 +2,7 @@ package com.artbid.artwork.repository;
 
 import com.artbid.artist.domain.Artist;
 import com.artbid.artwork.domain.Artwork;
+import com.artbid.auction.domain.Auction;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -35,6 +36,22 @@ public final class ArtworkSpecifications {
 			}
 			if (condition.maxPrice() != null) {
 				predicates.add(cb.lessThanOrEqualTo(root.<Long>get("startPrice"), condition.maxPrice()));
+			}
+			if (condition.auctionStatuses() != null && !condition.auctionStatuses().isEmpty()) {
+				// 목록에 내려가는 auctionId와 같은 기준(작품별 가장 큰 경매 ID)을
+				// 사용한다. 재경매 이전의 마감 상태가 최신 경매 필터에 섞이지 않게 한다.
+				Subquery<Long> matching = query.subquery(Long.class);
+				Root<Auction> auction = matching.from(Auction.class);
+				Subquery<Long> latestId = matching.subquery(Long.class);
+				Root<Auction> latest = latestId.from(Auction.class);
+				latestId.select(cb.max(latest.<Long>get("id")))
+						.where(cb.equal(latest.get("artworkId"), auction.get("artworkId")));
+
+				matching.select(auction.get("id")).where(
+						cb.equal(auction.get("artworkId"), root.get("id")),
+						cb.equal(auction.get("id"), latestId),
+						auction.get("status").in(condition.auctionStatuses()));
+				predicates.add(cb.exists(matching));
 			}
 			if (condition.keyword() != null && !condition.keyword().isBlank()) {
 				String pattern = "%" + escapeLike(condition.keyword().trim().toLowerCase()) + "%";
