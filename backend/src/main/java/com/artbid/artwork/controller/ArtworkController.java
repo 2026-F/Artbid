@@ -8,6 +8,7 @@ import com.artbid.artwork.dto.ArtworkPageResponse;
 import com.artbid.artwork.dto.ArtworkUpdateRequest;
 import com.artbid.artwork.repository.ArtworkSearchCondition;
 import com.artbid.artwork.service.ArtworkService;
+import com.artbid.auction.domain.AuctionStatus;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -48,6 +49,7 @@ public class ArtworkController {
 	/**
 	 * 작품 목록 (검색·필터·정렬·페이지).
 	 * status를 지정하지 않으면 공개 상태(PREVIEW, IN_AUCTION, SOLD)만 조회한다.
+	 * auctionStatus는 작품에 연결된 최신 경매 상태를 페이지 분할 전에 필터링한다.
 	 * sort: latest(기본, 최신 등록순) | priceAsc | priceDesc (시작가 기준)
 	 */
 	@GetMapping
@@ -55,6 +57,7 @@ public class ArtworkController {
 			@RequestParam(required = false) Long artistId,
 			@RequestParam(required = false) ArtworkCategory category,
 			@RequestParam(required = false) ArtworkStatus status,
+			@RequestParam(required = false) Set<AuctionStatus> auctionStatus,
 			@RequestParam(required = false) Long minPrice,
 			@RequestParam(required = false) Long maxPrice,
 			@RequestParam(defaultValue = "latest") String sort,
@@ -66,11 +69,13 @@ public class ArtworkController {
 
 		Set<ArtworkStatus> statuses = status == null ? ArtworkStatus.PUBLIC : Set.of(status);
 		ArtworkSearchCondition condition = new ArtworkSearchCondition(keyword, artistId, category, statuses, minPrice,
-				maxPrice);
+				maxPrice, auctionStatus);
 		PageRequest pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
 				toSort(sort));
 
-		return artworkService.getArtworks(condition, pageable);
+		ArtworkPageResponse response = artworkService.getArtworks(condition, pageable);
+		return auctionStatus == null || auctionStatus.isEmpty()
+				? response : response.withAuctionStatuses(auctionStatus);
 	}
 
 	@GetMapping("/{artworkId}")

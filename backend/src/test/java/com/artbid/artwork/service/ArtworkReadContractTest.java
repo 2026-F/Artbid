@@ -42,7 +42,7 @@ class ArtworkReadContractTest {
         when(auctions.findByArtworkIdIn(anyCollection())).thenReturn(List.of(latest, older));
         when(media.findByArtworkIdOrderBySortOrder(10L)).thenReturn(photos);
         when(media.findByArtworkIdInOrderBySortOrderAscIdAsc(anyCollection())).thenReturn(photos);
-        var condition = new ArtworkSearchCondition(null, null, null, Set.of(ArtworkStatus.PREVIEW), null, null);
+        var condition = new ArtworkSearchCondition(null, null, null, Set.of(ArtworkStatus.PREVIEW), null, null, null);
         var page = service.getArtworks(condition, PageRequest.of(0, 2));
         verify(media, never()).findByArtworkIdOrderBySortOrder(anyLong());
         verify(media).findByArtworkIdInOrderBySortOrderAscIdAsc(List.of(10L));
@@ -84,7 +84,7 @@ class ArtworkReadContractTest {
         when(auctions.findByArtworkIdIn(anyCollection())).thenReturn(List.of());
         when(media.findByArtworkIdInOrderBySortOrderAscIdAsc(anyCollection())).thenReturn(List.of());
 
-        var condition = new ArtworkSearchCondition(null, null, null, Set.of(ArtworkStatus.SOLD), null, null);
+        var condition = new ArtworkSearchCondition(null, null, null, Set.of(ArtworkStatus.SOLD), null, null, null);
         var page = service.getArtworks(condition, PageRequest.of(0, 10));
 
         assertThat(page.content()).hasSize(1);
